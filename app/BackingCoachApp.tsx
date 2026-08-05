@@ -15,6 +15,8 @@ import {
   DEFAULT_CREEP_SPEED_MPS,
   DEFAULT_RIG_CONFIG,
   advanceRig,
+  buildCampsiteBackingGuide,
+  buildCampsiteCoachingGuide,
   clamp,
   computeTrailerPlacementError,
   createRigState,
@@ -79,6 +81,7 @@ interface Scenario {
 interface GhostPath {
   setup: Point[];
   backing: Point[];
+  setupState: RigState;
 }
 
 interface AttemptFrame {
@@ -399,7 +402,7 @@ function makeScenario(
   const geometry = {
     learn: { road: 7.4, padWidth: 5.3, padLength: 10.4, treeRadius: 0.34 },
     practice: { road: 6.1, padWidth: 4.4, padLength: 10.4, treeRadius: 0.46 },
-    challenge: { road: 5.0, padWidth: 3.65, padLength: 10.4, treeRadius: 0.56 },
+    challenge: { road: 5.4, padWidth: 3.65, padLength: 10.4, treeRadius: 0.56 },
   }[difficulty];
   const padCenterX = 23.5;
   const entranceY = roadCenterY + sideSign * (geometry.road / 2);
@@ -410,7 +413,7 @@ function makeScenario(
     width: geometry.padWidth,
     height: Math.abs(farY - entranceY),
   };
-  const targetY = entranceY + sideSign * 6.35;
+  const targetY = roadCenterY + sideSign * 10.75;
   const targetPose: Pose = {
     position: { x: padCenterX, y: targetY },
     headingRad: -sideSign * Math.PI * 0.5,
@@ -422,7 +425,13 @@ function makeScenario(
           id: "entry-tree-west",
           kind: "circle",
           center: {
-            x: pad.x - 0.62,
+            x:
+              pad.x -
+              (difficulty === "challenge"
+                ? 1
+                : difficulty === "practice"
+                  ? 0.7
+                  : 0.62),
             y: entranceY + sideSign * 0.85,
           },
           radiusM: geometry.treeRadius,
@@ -431,7 +440,14 @@ function makeScenario(
           id: "entry-tree-east",
           kind: "circle",
           center: {
-            x: pad.x + pad.width + 0.62,
+            x:
+              pad.x +
+              pad.width +
+              (difficulty === "challenge"
+                ? 1
+                : difficulty === "practice"
+                  ? 0.7
+                  : 0.62),
             y: entranceY + sideSign * 0.85,
           },
           radiusM: geometry.treeRadius,
@@ -466,88 +482,29 @@ function makeScenario(
   };
 }
 
-function cubicBezier(
-  a: Point,
-  b: Point,
-  c: Point,
-  d: Point,
-  steps: number,
-): Point[] {
-  return Array.from({ length: steps + 1 }, (_, index) => {
-    const t = index / steps;
-    const inv = 1 - t;
-    return {
-      x:
-        inv * inv * inv * a.x +
-        3 * inv * inv * t * b.x +
-        3 * inv * t * t * c.x +
-        t * t * t * d.x,
-      y:
-        inv * inv * inv * a.y +
-        3 * inv * inv * t * b.y +
-        3 * inv * t * t * c.y +
-        t * t * t * d.y,
-    };
-  });
-}
-
 function makeGhostPath(
   scenario: Scenario,
   config: RigConfig,
   replannedFrom?: RigState | null,
 ): GhostPath {
-  const setupState = createRigState(scenario.setupRearAxle, 0, 0);
-  const setupAxle = getTrailerAxlePoint(setupState, config);
-  const startState = replannedFrom ?? scenario.startState;
-  const startAxle = getTrailerAxlePoint(startState, config);
-  const setupRear = getTrailerRearCenterPoint(setupState, config);
-  const startRear = getTrailerRearCenterPoint(startState, config);
-  const setup = replannedFrom
-    ? []
-    : Array.from({ length: 42 }, (_, index) => ({
-        x: startRear.x + (setupRear.x - startRear.x) * (index / 41),
-        y: scenario.roadCenterY,
-      }));
-  const curveStart = replannedFrom ? startAxle : setupAxle;
-  const side = scenario.sideSign;
-  const target = scenario.targetPose.position;
-  const firstControl = {
-    x: Math.max(target.x + 0.4, curveStart.x - 4.2),
-    y: curveStart.y,
-  };
-  const secondControl = {
-    x: target.x,
-    y: scenario.roadCenterY + side * 4.1,
-  };
-  const axleBacking = cubicBezier(
-    curveStart,
-    firstControl,
-    secondControl,
-    target,
-    58,
+  const canonical = buildCampsiteCoachingGuide(
+    scenario.startState,
+    scenario.sideSign,
+    config,
   );
-  const rearOffsetM = config.trailer.axleToBodyRearM;
-  const backing = axleBacking.map((point, index, path) => {
-    const previous = path[Math.max(0, index - 1)];
-    const next = path[Math.min(path.length - 1, index + 1)];
-    const tangent = {
-      x: next.x - previous.x,
-      y: next.y - previous.y,
-    };
-    const length = Math.hypot(tangent.x, tangent.y);
-    if (length < 1e-9) return point;
-    return {
-      x: point.x + (tangent.x / length) * rearOffsetM,
-      y: point.y + (tangent.y / length) * rearOffsetM,
-    };
-  });
-  backing[0] = startRear;
-  backing[backing.length - 1] = localPointToWorld(
-    { x: -rearOffsetM, y: 0 },
-    scenario.targetPose,
-  );
+  const backing = replannedFrom
+    ? buildCampsiteBackingGuide(
+        replannedFrom,
+        scenario.sideSign,
+        config,
+      ).rearPath
+    : canonical.backingRearPath;
 
-  return { setup, backing };
+  return {
+    setup: replannedFrom ? [] : [...canonical.setupRearPath],
+    backing: [...backing],
+    setupState: canonical.setupState,
+  };
 }
 
 function trailerInsidePad(
@@ -1236,22 +1193,20 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     }
   }
 
-  const setup = map(options.scenario.setupRearAxle);
-  context.beginPath();
-  context.arc(setup.x, setup.y, 10, 0, Math.PI * 2);
-  context.fillStyle = "rgba(238,181,64,.2)";
-  context.fill();
-  context.strokeStyle = "#d89a22";
-  context.lineWidth = 2;
-  context.stroke();
+  if (options.scenario.tutorial) {
+    const setup = map(options.scenario.setupRearAxle);
+    context.beginPath();
+    context.arc(setup.x, setup.y, 10, 0, Math.PI * 2);
+    context.fillStyle = "rgba(238,181,64,.2)";
+    context.fill();
+    context.strokeStyle = "#d89a22";
+    context.lineWidth = 2;
+    context.stroke();
 
-  context.fillStyle = "rgba(25,34,28,.74)";
-  context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-  context.fillText(
-    options.scenario.tutorial ? "OPEN PRACTICE AREA" : "TRUCK REAR AXLE",
-    setup.x + 14,
-    setup.y - 9,
-  );
+    context.fillStyle = "rgba(25,34,28,.74)";
+    context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.fillText("OPEN PRACTICE AREA", setup.x + 14, setup.y - 9);
+  }
 }
 
 function Modal({
@@ -2145,7 +2100,7 @@ export function BackingCoachApp() {
 
   const guideRecovery = () => {
     stopMotion();
-    const resetState = createRigState(scenario.setupRearAxle, 0, 0);
+    const resetState = ghostPath.setupState;
     const targetTrailerPose = getTrailerPose(resetState, rigConfig);
     const plan = planRecovery(
       rigStateRef.current,
@@ -2306,12 +2261,22 @@ export function BackingCoachApp() {
         ? "Caution"
         : "Safe";
   const setupReached =
+    Math.hypot(
+      displayedState.truckRearAxle.x - ghostPath.setupState.truckRearAxle.x,
+      displayedState.truckRearAxle.y - ghostPath.setupState.truckRearAxle.y,
+    ) <= 1.25 &&
     Math.abs(
-      displayedState.truckRearAxle.x - scenario.setupRearAxle.x,
-    ) <= 1.2 &&
+      normalizeAngle(
+        displayedState.truckHeadingRad -
+          ghostPath.setupState.truckHeadingRad,
+      ),
+    ) <= 0.16 &&
     Math.abs(
-      displayedState.truckRearAxle.y - scenario.setupRearAxle.y,
-    ) <= 0.8;
+      normalizeAngle(
+        displayedState.trailerHeadingRad -
+          ghostPath.setupState.trailerHeadingRad,
+      ),
+    ) <= 0.2;
   const placementError = computeTrailerPlacementError(
     displayedState,
     scenario.targetPose,
@@ -2366,17 +2331,29 @@ export function BackingCoachApp() {
     }
     if (!hasReversed) {
       if (setupReached) {
-        return "Setup looks good. Release ↑, centre the wheel, then hold ↓ to begin the back-in.";
+        return "Setup looks good. Stop where the dashed scoop becomes the solid back-in path, then hold ↓.";
       }
-      return "Hold ↑ and stop with the truck’s rear axle in the amber marker. Keep the wheel centred.";
+      const setupProgress =
+        displayedState.truckRearAxle.x -
+        scenario.startState.truckRearAxle.x;
+      if (setupProgress < 14.7) {
+        return "Go slowly past the entrance with the wheel centred. The dashed line follows the trailer rear.";
+      }
+      if (setupProgress < 19.6) {
+        return `Begin the scoop with a modest turn away from the ${scenario.side} side campsite.`;
+      }
+      return `Steer gently back toward the ${scenario.side} side campsite so the truck is nearly straight and the trailer favors the entrance.`;
+    }
+    if (readyToFinish) {
+      return "The trailer is aligned and fully on the pad. Stop here and finish the attempt.";
     }
     if (hitchAngleDeg < 12) {
-      return `Grip the bottom and move your hand toward the ${scenario.side === "driver" ? "upper" : "lower"} campsite.`;
+      return `Use a small bottom-hand input toward the campsite and let the trailer rear begin the broad arc.`;
     }
     if (hitchAngleDeg > 28) {
-      return "Re-grip at the top and chase the trailer before the angle grows too sharp.";
+      return "Chase the trailer now. Straighten early; if the line keeps tightening, stop and pull forward.";
     }
-    return "Ease the wheel toward centre as the trailer enters the target corridor.";
+    return "Hold a modest angle, then start chasing as the trailer rear reaches the entrance.";
   })();
 
   const bestForCurrent = history
@@ -2527,7 +2504,7 @@ export function BackingCoachApp() {
               ref={canvasRef}
               className="world-canvas"
               role="img"
-              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. Paths track the trailer rear center. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
+              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. The coaching guide starts with a shallow forward scoop; all paths track the trailer rear center. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
             />
             <section
               className={`driving-wheel-overlay wheel-overlay-${side === "driver" ? "right" : "left"}`}
@@ -2596,7 +2573,7 @@ export function BackingCoachApp() {
               </p>
             </section>
             <div className="canvas-legend" aria-hidden="true">
-              <span><i className="legend-line ghost" /> Ideal rear path</span>
+              <span><i className="legend-line ghost" /> Coach path · trailer rear</span>
               <span><i className="legend-line prediction" /> Rear prediction</span>
               <span><i className="legend-line actual" /> Your rear path</span>
             </div>
@@ -2728,8 +2705,8 @@ export function BackingCoachApp() {
             </div>
             <label className="toggle-row">
               <span>
-                <strong>Ideal ghost</strong>
-                <small>Trailer rear-center path</small>
+                <strong>Coach path</strong>
+                <small>Gradual scoop + rear-center back-in</small>
               </span>
               <input
                 type="checkbox"

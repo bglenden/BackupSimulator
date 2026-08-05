@@ -13,7 +13,7 @@ while presenting familiar imperial measurements in the interface.
 - hold-to-move `W` and `S` controls that stop on release
 - driver- and passenger-side 90-degree campsite scenarios
 - Learn, Practice, and Challenge geometry
-- ideal path, live trajectory, and optional hand-position coaching
+- gradual scoop/back-in coach path, live trajectory, and optional hand-position coaching
 - collision and jackknife pauses with rewind and planned recovery
 - scorecards, personal bests, replay, and browser-local practice history
 - one editable browser-local custom rig profile

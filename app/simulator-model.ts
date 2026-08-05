@@ -142,6 +142,25 @@ export interface TrajectoryMetrics {
   readonly trailerAxleDistanceM: number;
 }
 
+export interface CampsiteCoachingGuide {
+  /** Kinematically simulated rear-center trace for the forward scoop. */
+  readonly setupRearPath: readonly Point[];
+  readonly setupStates: readonly RigState[];
+  /** Kinematically simulated rear-center trace for the reverse maneuver. */
+  readonly backingRearPath: readonly Point[];
+  readonly backingStates: readonly RigState[];
+  readonly setupState: RigState;
+  readonly endState: RigState;
+  readonly maximumAbsArticulationRad: number;
+}
+
+export interface BackingCoachingGuide {
+  readonly rearPath: readonly Point[];
+  readonly states: readonly RigState[];
+  readonly endState: RigState;
+  readonly maximumAbsArticulationRad: number;
+}
+
 /** Approximate factory geometry for the user's 2017 F-150 SuperCab, 145 in WB. */
 export const F150_2017_SUPERCAB_145: TruckGeometry = Object.freeze({
   wheelbaseM: 145 * INCHES_TO_METRES,
@@ -330,6 +349,220 @@ export function getTrailerRearCenterPoint(
     { x: -config.trailer.axleToBodyRearM, y: 0 },
     getTrailerPose(state, config),
   );
+}
+
+interface CoachingControl {
+  readonly steeringFraction: number;
+  readonly distanceM: number;
+  readonly direction: 1 | -1;
+}
+
+function appendCoachingControl(
+  points: Point[],
+  states: RigState[],
+  initialState: RigState,
+  control: CoachingControl,
+  sideSign: 1 | -1,
+  config: RigConfig,
+): {
+  readonly state: RigState;
+  readonly maximumAbsArticulationRad: number;
+} {
+  const speedMps = 0.75 * control.direction;
+  const steeringWheelDeg =
+    maximumSteeringWheelAngleDeg(config.steering) *
+    control.steeringFraction *
+    sideSign;
+  const sampleDistanceM = 0.12;
+  const steps = Math.max(1, Math.ceil(control.distanceM / sampleDistanceM));
+  const durationSeconds = control.distanceM / Math.abs(speedMps);
+  const deltaSeconds = durationSeconds / steps;
+  let state = initialState;
+  let maximumAbsArticulationRad = Math.abs(
+    getArticulationAngleRad(initialState),
+  );
+
+  for (let index = 0; index < steps; index += 1) {
+    state = advanceRig(
+      state,
+      { steeringWheelDeg, speedMps },
+      deltaSeconds,
+      config,
+    );
+    points.push(getTrailerRearCenterPoint(state, config));
+    states.push(state);
+    maximumAbsArticulationRad = Math.max(
+      maximumAbsArticulationRad,
+      Math.abs(getArticulationAngleRad(state)),
+    );
+  }
+  return { state, maximumAbsArticulationRad };
+}
+
+/**
+ * Builds the real-world coaching line used by the campsite scenario.
+ *
+ * The forward leg is the manufacturer-taught scoop/swoop: drive past the
+ * entrance, arc away from the site, then steer back so the trailer is already
+ * presented toward the opening. The reverse leg is a kinematically simulated,
+ * broad arc with an early chase and straighten. It is deliberately recoverable
+ * rather than distance-minimal.
+ */
+export function buildCampsiteCoachingGuide(
+  startState: RigState,
+  sideSign: 1 | -1,
+  config: RigConfig = DEFAULT_RIG_CONFIG,
+): CampsiteCoachingGuide {
+  const geometryScale = clamp(
+    config.truck.wheelbaseM / DEFAULT_RIG_CONFIG.truck.wheelbaseM,
+    0.82,
+    1.2,
+  );
+  const setupControls: readonly CoachingControl[] = [
+    { steeringFraction: 0, distanceM: 15.3, direction: 1 },
+    {
+      steeringFraction: -0.5147,
+      distanceM: 4.875 * geometryScale,
+      direction: 1,
+    },
+    {
+      steeringFraction: 0.6618,
+      distanceM: 3.375 * geometryScale,
+      direction: 1,
+    },
+  ];
+  const setupRearPath: Point[] = [
+    getTrailerRearCenterPoint(startState, config),
+  ];
+  const setupStates: RigState[] = [startState];
+  let state = startState;
+  let maximumAbsArticulationRad = Math.abs(
+    getArticulationAngleRad(startState),
+  );
+  for (const control of setupControls) {
+    const result = appendCoachingControl(
+      setupRearPath,
+      setupStates,
+      state,
+      control,
+      sideSign,
+      config,
+    );
+    state = result.state;
+    maximumAbsArticulationRad = Math.max(
+      maximumAbsArticulationRad,
+      result.maximumAbsArticulationRad,
+    );
+  }
+  const setupState = state;
+  const backing = buildCampsiteBackingGuide(setupState, sideSign, config);
+  state = backing.endState;
+  maximumAbsArticulationRad = Math.max(
+    maximumAbsArticulationRad,
+    backing.maximumAbsArticulationRad,
+  );
+
+  return {
+    setupRearPath,
+    setupStates,
+    backingRearPath: backing.rearPath,
+    backingStates: backing.states,
+    setupState,
+    endState: state,
+    maximumAbsArticulationRad,
+  };
+}
+
+/** Continues the broad campsite back-in from an established scoop setup. */
+export function buildCampsiteBackingGuide(
+  startState: RigState,
+  sideSign: 1 | -1,
+  config: RigConfig = DEFAULT_RIG_CONFIG,
+): BackingCoachingGuide {
+  const rearPath: Point[] = [
+    getTrailerRearCenterPoint(startState, config),
+  ];
+  const states: RigState[] = [startState];
+  let state = startState;
+  let maximumAbsArticulationRad = Math.abs(
+    getArticulationAngleRad(startState),
+  );
+  const speedMps = -0.75;
+  const deltaSeconds = 0.02;
+  const maximumDurationSeconds = 26;
+  const desiredTurnArticulationRad = sideSign * degreesToRadians(32);
+  const straightenAtTrailerHeadingRad = degreesToRadians(82);
+  const settledArticulationRad = degreesToRadians(0.5);
+  const wheelLimitDeg = maximumSteeringWheelAngleDeg(config.steering);
+  let straightening = false;
+  let elapsedSeconds = 0;
+  let sampleCounter = 0;
+
+  while (elapsedSeconds < maximumDurationSeconds) {
+    const trailerTurnProgressRad =
+      -sideSign * normalizeAngle(state.trailerHeadingRad);
+    if (trailerTurnProgressRad >= straightenAtTrailerHeadingRad) {
+      straightening = true;
+    }
+
+    const articulationRad = getArticulationAngleRad(state);
+    const desiredArticulationRad = straightening
+      ? 0
+      : desiredTurnArticulationRad;
+    const correctionGain = straightening ? 1.1 : 0.9;
+    const desiredArticulationRate =
+      correctionGain * (desiredArticulationRad - articulationRad);
+    const truckHeadingRate =
+      (desiredArticulationRate +
+        (speedMps * Math.sin(articulationRad)) /
+          config.trailer.hitchToAxleM) /
+      (1 +
+        (config.truck.rearAxleToHitchM *
+          Math.cos(articulationRad)) /
+          config.trailer.hitchToAxleM);
+    const roadWheelAngleRad = Math.atan(
+      (truckHeadingRate * config.truck.wheelbaseM) / speedMps,
+    );
+    const steeringWheelDeg = clamp(
+      radiansToDegrees(roadWheelAngleRad) *
+        config.steering.steeringRatio,
+      -wheelLimitDeg,
+      wheelLimitDeg,
+    );
+
+    state = advanceRig(
+      state,
+      { steeringWheelDeg, speedMps },
+      deltaSeconds,
+      config,
+    );
+    elapsedSeconds += deltaSeconds;
+    sampleCounter += 1;
+    maximumAbsArticulationRad = Math.max(
+      maximumAbsArticulationRad,
+      Math.abs(getArticulationAngleRad(state)),
+    );
+    if (sampleCounter % 6 === 0) {
+      rearPath.push(getTrailerRearCenterPoint(state, config));
+      states.push(state);
+    }
+    if (
+      straightening &&
+      Math.abs(getArticulationAngleRad(state)) <= settledArticulationRad
+    ) {
+      break;
+    }
+  }
+  const finalRear = getTrailerRearCenterPoint(state, config);
+  const lastRear = rearPath.at(-1);
+  if (
+    !lastRear ||
+    Math.hypot(finalRear.x - lastRear.x, finalRear.y - lastRear.y) > 1e-6
+  ) {
+    rearPath.push(finalRear);
+    states.push(state);
+  }
+  return { rearPath, states, endState: state, maximumAbsArticulationRad };
 }
 
 /** Signed truck-minus-trailer articulation in [-pi, pi). */
