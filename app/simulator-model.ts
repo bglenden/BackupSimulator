@@ -16,6 +16,8 @@ export const DEGREES_TO_RADIANS = Math.PI / 180;
 export const RADIANS_TO_DEGREES = 180 / Math.PI;
 export const DEFAULT_PHYSICS_STEP_SECONDS = 1 / 120;
 export const DEFAULT_CREEP_SPEED_MPS = 0.75;
+export const DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND = 0.5;
+export const COACHING_GUIDE_SAMPLE_INTERVAL_SECONDS = 0.12;
 
 const GEOMETRY_EPSILON = 1e-9;
 
@@ -169,6 +171,11 @@ export interface BackingCoachingGuide {
 export interface BackingCoachSteeringTarget {
   readonly steeringWheelDeg: number;
   readonly straightening: boolean;
+}
+
+export interface CoachingGuideOptions {
+  readonly maxSteeringWheelTurnsPerSecond?: number;
+  readonly initialSteeringWheelDeg?: number;
 }
 
 /** Approximate factory geometry for the user's 2017 F-150 SuperCab, 145 in WB. */
@@ -367,20 +374,49 @@ interface CoachingControl {
   readonly direction: 1 | -1;
 }
 
+function resolveMaximumSteeringWheelTurnsPerSecond(
+  value: number | undefined,
+): number {
+  const resolved =
+    value ?? DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND;
+  if (!Number.isFinite(resolved) || resolved <= 0) {
+    throw new RangeError(
+      "maxSteeringWheelTurnsPerSecond must be finite and greater than zero",
+    );
+  }
+  return resolved;
+}
+
+export function moveSteeringWheelToward(
+  currentDeg: number,
+  targetDeg: number,
+  deltaSeconds: number,
+  maximumTurnsPerSecond: number,
+): number {
+  const maximumDeltaDeg =
+    maximumTurnsPerSecond * 360 * deltaSeconds;
+  return currentDeg < targetDeg
+    ? Math.min(targetDeg, currentDeg + maximumDeltaDeg)
+    : Math.max(targetDeg, currentDeg - maximumDeltaDeg);
+}
+
 function appendCoachingControl(
   points: Point[],
   states: RigState[],
   steeringCommands: number[],
   initialState: RigState,
+  initialSteeringWheelDeg: number,
   control: CoachingControl,
   sideSign: 1 | -1,
   config: RigConfig,
+  maximumSteeringWheelTurnsPerSecond: number,
 ): {
   readonly state: RigState;
+  readonly steeringWheelDeg: number;
   readonly maximumAbsArticulationRad: number;
 } {
   const speedMps = 0.75 * control.direction;
-  const steeringWheelDeg =
+  const targetSteeringWheelDeg =
     maximumSteeringWheelAngleDeg(config.steering) *
     control.steeringFraction *
     sideSign;
@@ -389,11 +425,18 @@ function appendCoachingControl(
   const durationSeconds = control.distanceM / Math.abs(speedMps);
   const deltaSeconds = durationSeconds / steps;
   let state = initialState;
+  let steeringWheelDeg = initialSteeringWheelDeg;
   let maximumAbsArticulationRad = Math.abs(
     getArticulationAngleRad(initialState),
   );
 
   for (let index = 0; index < steps; index += 1) {
+    steeringWheelDeg = moveSteeringWheelToward(
+      steeringWheelDeg,
+      targetSteeringWheelDeg,
+      deltaSeconds,
+      maximumSteeringWheelTurnsPerSecond,
+    );
     state = advanceRig(
       state,
       { steeringWheelDeg, speedMps },
@@ -408,7 +451,7 @@ function appendCoachingControl(
       Math.abs(getArticulationAngleRad(state)),
     );
   }
-  return { state, maximumAbsArticulationRad };
+  return { state, steeringWheelDeg, maximumAbsArticulationRad };
 }
 
 /**
@@ -424,14 +467,19 @@ export function buildCampsiteCoachingGuide(
   startState: RigState,
   sideSign: 1 | -1,
   config: RigConfig = DEFAULT_RIG_CONFIG,
+  options: CoachingGuideOptions = {},
 ): CampsiteCoachingGuide {
+  const maximumSteeringWheelTurnsPerSecond =
+    resolveMaximumSteeringWheelTurnsPerSecond(
+      options.maxSteeringWheelTurnsPerSecond,
+    );
   const geometryScale = clamp(
     config.truck.wheelbaseM / DEFAULT_RIG_CONFIG.truck.wheelbaseM,
     0.82,
     1.2,
   );
   const setupControls: readonly CoachingControl[] = [
-    { steeringFraction: 0, distanceM: 15.92, direction: 1 },
+    { steeringFraction: 0, distanceM: 16.083, direction: 1 },
     {
       steeringFraction: -0.5147,
       distanceM: 4.875 * geometryScale,
@@ -449,6 +497,11 @@ export function buildCampsiteCoachingGuide(
   const setupStates: RigState[] = [startState];
   const setupSteeringWheelDeg: number[] = [0];
   let state = startState;
+  let steeringWheelDeg = clamp(
+    options.initialSteeringWheelDeg ?? 0,
+    -maximumSteeringWheelAngleDeg(config.steering),
+    maximumSteeringWheelAngleDeg(config.steering),
+  );
   let maximumAbsArticulationRad = Math.abs(
     getArticulationAngleRad(startState),
   );
@@ -458,18 +511,32 @@ export function buildCampsiteCoachingGuide(
       setupStates,
       setupSteeringWheelDeg,
       state,
+      steeringWheelDeg,
       control,
       sideSign,
       config,
+      maximumSteeringWheelTurnsPerSecond,
     );
     state = result.state;
+    steeringWheelDeg = result.steeringWheelDeg;
     maximumAbsArticulationRad = Math.max(
       maximumAbsArticulationRad,
       result.maximumAbsArticulationRad,
     );
   }
   const setupState = state;
-  const backing = buildCampsiteBackingGuide(setupState, sideSign, config);
+  const backing = buildCampsiteBackingGuide(
+    setupState,
+    sideSign,
+    config,
+    {
+      maxSteeringWheelTurnsPerSecond:
+        maximumSteeringWheelTurnsPerSecond,
+      // The coaching maneuver pauses at the gear change, giving the driver
+      // time to re-centre before reversing.
+      initialSteeringWheelDeg: 0,
+    },
+  );
   state = backing.endState;
   maximumAbsArticulationRad = Math.max(
     maximumAbsArticulationRad,
@@ -497,12 +564,23 @@ export function buildCampsiteBackingGuide(
   startState: RigState,
   sideSign: 1 | -1,
   config: RigConfig = DEFAULT_RIG_CONFIG,
+  options: CoachingGuideOptions = {},
 ): BackingCoachingGuide {
+  const maximumSteeringWheelTurnsPerSecond =
+    resolveMaximumSteeringWheelTurnsPerSecond(
+      options.maxSteeringWheelTurnsPerSecond,
+    );
+  const wheelLimitDeg = maximumSteeringWheelAngleDeg(config.steering);
+  let steeringWheelDeg = clamp(
+    options.initialSteeringWheelDeg ?? 0,
+    -wheelLimitDeg,
+    wheelLimitDeg,
+  );
   const rearPath: Point[] = [
     getTrailerRearCenterPoint(startState, config),
   ];
   const states: RigState[] = [startState];
-  const steeringCommands: number[] = [0];
+  const steeringCommands: number[] = [steeringWheelDeg];
   let state = startState;
   let maximumAbsArticulationRad = Math.abs(
     getArticulationAngleRad(startState),
@@ -512,10 +590,12 @@ export function buildCampsiteBackingGuide(
   const maximumDurationSeconds = 26;
   const initialTurnArticulationRad = getArticulationAngleRad(startState);
   const settledArticulationRad = degreesToRadians(0.5);
-  const wheelLimitDeg = maximumSteeringWheelAngleDeg(config.steering);
   let straightening = false;
   let elapsedSeconds = 0;
   let sampleCounter = 0;
+  const sampleEverySteps = Math.round(
+    COACHING_GUIDE_SAMPLE_INTERVAL_SECONDS / deltaSeconds,
+  );
 
   while (elapsedSeconds < maximumDurationSeconds) {
     const steeringTarget = getBackingCoachSteeringTarget(
@@ -526,10 +606,15 @@ export function buildCampsiteBackingGuide(
       config,
     );
     straightening = steeringTarget.straightening;
-    const steeringWheelDeg = clamp(
-      steeringTarget.steeringWheelDeg,
-      -wheelLimitDeg,
-      wheelLimitDeg,
+    steeringWheelDeg = moveSteeringWheelToward(
+      steeringWheelDeg,
+      clamp(
+        steeringTarget.steeringWheelDeg,
+        -wheelLimitDeg,
+        wheelLimitDeg,
+      ),
+      deltaSeconds,
+      maximumSteeringWheelTurnsPerSecond,
     );
 
     state = advanceRig(
@@ -544,7 +629,7 @@ export function buildCampsiteBackingGuide(
       maximumAbsArticulationRad,
       Math.abs(getArticulationAngleRad(state)),
     );
-    if (sampleCounter % 6 === 0) {
+    if (sampleCounter % sampleEverySteps === 0) {
       rearPath.push(getTrailerRearCenterPoint(state, config));
       states.push(state);
       steeringCommands.push(steeringWheelDeg);
@@ -589,12 +674,12 @@ export function getBackingCoachSteeringTarget(
   backingSpeedMps = -DEFAULT_CREEP_SPEED_MPS,
 ): BackingCoachSteeringTarget {
   const speedMps = Math.min(-0.05, backingSpeedMps);
-  const articulationRampSeconds = 2.5;
+  const articulationRampSeconds = 3;
   const desiredTurnArticulationRad = sideSign * degreesToRadians(32);
   const trailerTurnProgressRad =
     -sideSign * normalizeAngle(state.trailerHeadingRad);
   const straightening =
-    trailerTurnProgressRad >= degreesToRadians(82);
+    trailerTurnProgressRad >= degreesToRadians(81);
   const articulationRad = getArticulationAngleRad(state);
   const rampFraction = clamp(
     elapsedBackingSeconds / articulationRampSeconds,
@@ -608,7 +693,7 @@ export function getBackingCoachSteeringTarget(
     : initialArticulationRad +
       (desiredTurnArticulationRad - initialArticulationRad) *
         smoothRamp;
-  const correctionGain = straightening ? 1.1 : 0.8;
+  const correctionGain = straightening ? 0.625 : 0.5;
   const desiredArticulationRate =
     correctionGain * (desiredArticulationRad - articulationRad);
   const truckHeadingRate =

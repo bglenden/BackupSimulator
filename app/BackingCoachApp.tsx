@@ -12,7 +12,9 @@ import {
   useState,
 } from "react";
 import {
+  COACHING_GUIDE_SAMPLE_INTERVAL_SECONDS,
   DEFAULT_CREEP_SPEED_MPS,
+  DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND,
   DEFAULT_RIG_CONFIG,
   advanceRig,
   buildCampsiteBackingGuide,
@@ -32,6 +34,7 @@ import {
   inchesToMetres,
   localPointToWorld,
   maximumSteeringWheelAngleDeg,
+  moveSteeringWheelToward,
   normalizeAngle,
   radiansToDegrees,
   rigSelfIntersects,
@@ -146,6 +149,7 @@ interface SavedSettings {
   predictionOn: boolean;
   cuesOn: boolean;
   soundOn: boolean;
+  maxSteeringWheelTurnsPerSecond: number;
   useCustomRig: boolean;
   customRig: RigForm;
 }
@@ -311,6 +315,12 @@ function sanitizeSettings(value: unknown): SavedSettings | null {
     cuesOn: typeof candidate.cuesOn === "boolean" ? candidate.cuesOn : true,
     soundOn:
       typeof candidate.soundOn === "boolean" ? candidate.soundOn : false,
+    maxSteeringWheelTurnsPerSecond: finiteNumber(
+      candidate.maxSteeringWheelTurnsPerSecond,
+      DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND,
+      0.1,
+      2,
+    ),
     useCustomRig:
       typeof candidate.useCustomRig === "boolean"
         ? candidate.useCustomRig
@@ -492,18 +502,21 @@ function makeScenario(
 function makeGhostPath(
   scenario: Scenario,
   config: RigConfig,
+  maxSteeringWheelTurnsPerSecond: number,
   replannedFrom?: RigState | null,
 ): GhostPath {
   const canonical = buildCampsiteCoachingGuide(
     scenario.startState,
     scenario.sideSign,
     config,
+    { maxSteeringWheelTurnsPerSecond },
   );
   const backingGuide = replannedFrom
     ? buildCampsiteBackingGuide(
         replannedFrom,
         scenario.sideSign,
         config,
+        { maxSteeringWheelTurnsPerSecond },
       )
     : null;
 
@@ -1289,6 +1302,14 @@ export function BackingCoachApp() {
   const [predictionOn, setPredictionOn] = useState(true);
   const [cuesOn, setCuesOn] = useState(true);
   const [soundOn, setSoundOn] = useState(false);
+  const [
+    maxSteeringWheelTurnsPerSecond,
+    setMaxSteeringWheelTurnsPerSecond,
+  ] = useState(DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND);
+  const [
+    maxSteeringWheelTurnsPerSecondDraft,
+    setMaxSteeringWheelTurnsPerSecondDraft,
+  ] = useState(DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND);
   const [useCustomRig, setUseCustomRig] = useState(false);
   const [rigUseCustomDraft, setRigUseCustomDraft] = useState(false);
   const [customRig, setCustomRig] = useState<RigForm>(DEFAULT_RIG_FORM);
@@ -1355,6 +1376,7 @@ export function BackingCoachApp() {
   const recoverySampleIndexRef = useRef(0);
   const backingGuideSampleIndexRef = useRef(0);
   const backingElapsedSecondsRef = useRef(0);
+  const backingGuideWheelDegRef = useRef(0);
   const backingInitialArticulationRef = useRef(0);
   const attemptCompletedRef = useRef(false);
   const blockedRef = useRef(false);
@@ -1477,15 +1499,30 @@ export function BackingCoachApp() {
     [difficulty, side, tutorialActive],
   );
   const ghostPath = useMemo(
-    () => makeGhostPath(scenario, rigConfig),
-    [rigConfig, scenario],
+    () =>
+      makeGhostPath(
+        scenario,
+        rigConfig,
+        maxSteeringWheelTurnsPerSecond,
+      ),
+    [maxSteeringWheelTurnsPerSecond, rigConfig, scenario],
   );
   const replannedGhost = useMemo(
     () =>
       replannedFrom
-        ? makeGhostPath(scenario, rigConfig, replannedFrom)
+        ? makeGhostPath(
+            scenario,
+            rigConfig,
+            maxSteeringWheelTurnsPerSecond,
+            replannedFrom,
+          )
         : null,
-    [replannedFrom, rigConfig, scenario],
+    [
+      maxSteeringWheelTurnsPerSecond,
+      replannedFrom,
+      rigConfig,
+      scenario,
+    ],
   );
 
   const stopMotion = useCallback(() => {
@@ -1594,6 +1631,7 @@ export function BackingCoachApp() {
     setRecoverySampleIndex(0);
     backingGuideSampleIndexRef.current = 0;
     backingElapsedSecondsRef.current = 0;
+    backingGuideWheelDegRef.current = 0;
     backingInitialArticulationRef.current = 0;
     setReplannedFrom(null);
     setResult(null);
@@ -1641,6 +1679,12 @@ export function BackingCoachApp() {
       setPredictionOn(saved.predictionOn);
       setCuesOn(saved.cuesOn);
       setSoundOn(saved.soundOn);
+      setMaxSteeringWheelTurnsPerSecond(
+        saved.maxSteeringWheelTurnsPerSecond,
+      );
+      setMaxSteeringWheelTurnsPerSecondDraft(
+        saved.maxSteeringWheelTurnsPerSecond,
+      );
       setUseCustomRig(saved.useCustomRig);
       setCustomRig(saved.customRig);
       setRigDraft(saved.customRig);
@@ -1663,6 +1707,7 @@ export function BackingCoachApp() {
       predictionOn,
       cuesOn,
       soundOn,
+      maxSteeringWheelTurnsPerSecond,
       useCustomRig,
       customRig,
     };
@@ -1677,6 +1722,7 @@ export function BackingCoachApp() {
     difficulty,
     ghostOn,
     mode,
+    maxSteeringWheelTurnsPerSecond,
     predictionOn,
     settingsLoaded,
     side,
@@ -1904,13 +1950,29 @@ export function BackingCoachApp() {
                 if (!tutorialActive && !recoveryRef.current) {
                   backingGuideSampleIndexRef.current = 0;
                   backingElapsedSecondsRef.current = 0;
+                  backingGuideWheelDegRef.current = 0;
                   backingInitialArticulationRef.current =
                     getArticulationAngleRad(previous);
-                  setReplannedFrom(previous);
                 }
               }
               if (!tutorialActive && !recoveryRef.current) {
                 backingElapsedSecondsRef.current += deltaSeconds;
+                const liveGuideTarget =
+                  getBackingCoachSteeringTarget(
+                    next,
+                    scenario.sideSign,
+                    backingElapsedSecondsRef.current,
+                    backingInitialArticulationRef.current,
+                    rigConfig,
+                    speedRef.current,
+                  );
+                backingGuideWheelDegRef.current =
+                  moveSteeringWheelToward(
+                    backingGuideWheelDegRef.current,
+                    liveGuideTarget.steeringWheelDeg,
+                    deltaSeconds,
+                    maxSteeringWheelTurnsPerSecond,
+                  );
               }
               forwardEpisodeDistanceRef.current = 0;
               forwardEpisodeCountedRef.current = false;
@@ -2036,9 +2098,10 @@ export function BackingCoachApp() {
                 setRecoveryPlan(null);
                 backingGuideSampleIndexRef.current = 0;
                 backingElapsedSecondsRef.current = 0;
+                backingGuideWheelDegRef.current = 0;
                 backingInitialArticulationRef.current =
                   getArticulationAngleRad(next);
-                setReplannedFrom(next);
+                setReplannedFrom(null);
                 setAnnouncement(
                   "Reset established. A new backing guide now begins here.",
                 );
@@ -2064,6 +2127,7 @@ export function BackingCoachApp() {
   }, [
     playTone,
     rigConfig,
+    maxSteeringWheelTurnsPerSecond,
     scenario,
     stopMotion,
     tutorialActive,
@@ -2306,9 +2370,10 @@ export function BackingCoachApp() {
       setIncident(null);
       backingGuideSampleIndexRef.current = 0;
       backingElapsedSecondsRef.current = 0;
+      backingGuideWheelDegRef.current = 0;
       backingInitialArticulationRef.current =
         getArticulationAngleRad(rigStateRef.current);
-      setReplannedFrom(rigStateRef.current);
+      setReplannedFrom(null);
       setAssisted(true);
       setAnnouncement(
         "The rig is already reset. A new backing guide begins here.",
@@ -2356,6 +2421,7 @@ export function BackingCoachApp() {
     backingElapsedSecondsRef.current = hadReversed
       ? Math.max(0, backingElapsedSecondsRef.current - 3)
       : 0;
+    backingGuideWheelDegRef.current = 0;
     rigStateRef.current = frame.state;
     setRigState(frame.state);
     wheelDegRef.current = frame.steeringWheelDeg;
@@ -2445,19 +2511,19 @@ export function BackingCoachApp() {
         ? "Caution"
         : "Safe";
   const setupPositionToleranceM = {
-    learn: 0.65,
-    practice: 0.4,
-    challenge: 0.18,
+    learn: 0.12,
+    practice: 0.1,
+    challenge: 0.08,
   }[difficulty];
   const setupTruckHeadingToleranceRad = {
-    learn: 0.1,
-    practice: 0.07,
-    challenge: 0.03,
+    learn: 0.018,
+    practice: 0.015,
+    challenge: 0.012,
   }[difficulty];
   const setupTrailerHeadingToleranceRad = {
-    learn: 0.12,
-    practice: 0.08,
-    challenge: 0.04,
+    learn: 0.018,
+    practice: 0.015,
+    challenge: 0.012,
   }[difficulty];
   const setupReached =
     Math.hypot(
@@ -2477,51 +2543,21 @@ export function BackingCoachApp() {
       ),
     ) <= setupTrailerHeadingToleranceRad;
   const activeBackingGuide = replannedGhost ?? ghostPath;
-  let backingGuideSampleIndex = Math.min(
-    backingGuideSampleIndexRef.current,
-    Math.max(0, activeBackingGuide.backingStates.length - 1),
-  );
-  if (hasReversed && activeBackingGuide.backingStates.length > 0) {
-    let closestCost = Number.POSITIVE_INFINITY;
-    const searchEnd = Math.min(
-      activeBackingGuide.backingStates.length - 1,
-      backingGuideSampleIndex + 48,
-    );
-    for (
-      let index = backingGuideSampleIndex;
-      index <= searchEnd;
-      index += 1
-    ) {
-      const sample = activeBackingGuide.backingStates[index];
-      const positionError = Math.hypot(
-        sample.truckRearAxle.x - displayedState.truckRearAxle.x,
-        sample.truckRearAxle.y - displayedState.truckRearAxle.y,
-      );
-      const truckHeadingError = Math.abs(
-        normalizeAngle(
-          sample.truckHeadingRad - displayedState.truckHeadingRad,
-        ),
-      );
-      const trailerHeadingError = Math.abs(
-        normalizeAngle(
-          sample.trailerHeadingRad - displayedState.trailerHeadingRad,
-        ),
-      );
-      const cost =
-        positionError +
-        truckHeadingError * 0.8 +
-        trailerHeadingError * 0.65;
-      if (cost < closestCost) {
-        closestCost = cost;
-        backingGuideSampleIndex = index;
-      }
-    }
-    backingGuideSampleIndexRef.current = backingGuideSampleIndex;
-  }
+  const backingGuideSampleProgress =
+    hasReversed && activeBackingGuide.backingStates.length > 0
+      ? Math.min(
+          activeBackingGuide.backingStates.length - 1,
+          backingElapsedSecondsRef.current /
+            COACHING_GUIDE_SAMPLE_INTERVAL_SECONDS,
+        )
+      : 0;
+  const backingGuideSampleIndex =
+    Math.floor(backingGuideSampleProgress);
+  backingGuideSampleIndexRef.current = backingGuideSampleIndex;
   const backingGuideProgress =
     activeBackingGuide.backingStates.length <= 1
       ? 0
-      : backingGuideSampleIndex /
+      : backingGuideSampleProgress /
         (activeBackingGuide.backingStates.length - 1);
   let setupGuideSampleIndex = 0;
   if (!hasReversed && ghostPath.setupStates.length > 0) {
@@ -2566,12 +2602,12 @@ export function BackingCoachApp() {
   );
   const backingGuideWheelDeg =
     hasReversed && !recoveryActive
-      ? liveBackingSteeringTarget.steeringWheelDeg
+      ? backingGuideWheelDegRef.current
       : 0;
   const setupGuideWheelDeg =
     ghostPath.setupSteeringWheelDeg[
       Math.min(
-        setupGuideSampleIndex,
+        setupGuideSampleIndex + 1,
         ghostPath.setupSteeringWheelDeg.length - 1,
       )
     ] ?? 0;
@@ -2579,7 +2615,9 @@ export function BackingCoachApp() {
     ? (recoveryControl?.steeringWheelDeg ?? 0)
     : hasReversed
       ? backingGuideWheelDeg
-      : setupGuideWheelDeg;
+      : setupReached
+        ? (ghostPath.backingSteeringWheelDeg[0] ?? 0)
+        : setupGuideWheelDeg;
   const guideWheelMarkerVisible =
     !replaying &&
     !attemptCompleted &&
@@ -2659,7 +2697,9 @@ export function BackingCoachApp() {
     }
     if (!hasReversed) {
       if (setupReached) {
-        return "Setup looks good. Stop where the dashed scoop becomes the solid back-in path, then hold ↓.";
+        return Math.abs(displayedWheel) >= 20
+          ? "Setup looks good. Stop here and centre the wheel before reversing."
+          : "Setup looks good and the wheel is centred. Hold ↓ to begin the back-in.";
       }
       if (Math.abs(setupGuideWheelDeg) < 20) {
         return "Go slowly past the entrance with the wheel centred. The dashed line follows the trailer rear.";
@@ -2716,6 +2756,9 @@ export function BackingCoachApp() {
     stopMotion();
     setRigDraft(customRig);
     setRigUseCustomDraft(useCustomRig);
+    setMaxSteeringWheelTurnsPerSecondDraft(
+      maxSteeringWheelTurnsPerSecond,
+    );
     setActivePanel("rig");
   };
 
@@ -2954,7 +2997,11 @@ export function BackingCoachApp() {
                 <span><i className="legend-line setup-truck" /> Setup truck</span>
               ) : null}
               <span><i className="legend-line ghost" /> Coach rear</span>
-              <span><i className="legend-line prediction" /> Rear prediction</span>
+              {recoveryActive ? (
+                <span><i className="legend-line recovery" /> Recovery route</span>
+              ) : (
+                <span><i className="legend-line prediction" /> Rear prediction</span>
+              )}
               {hasReversed ? (
                 <span><i className="legend-line actual" /> Your rear path</span>
               ) : null}
@@ -3255,6 +3302,24 @@ export function BackingCoachApp() {
           </div>
           <div className="form-grid">
             <label className="wide-field">
+              Maximum guided steering rate
+              <span className="input-with-unit">
+                <input
+                  type="number"
+                  min="0.1"
+                  max="2"
+                  step="0.1"
+                  value={maxSteeringWheelTurnsPerSecondDraft}
+                  onChange={(event) =>
+                    setMaxSteeringWheelTurnsPerSecondDraft(
+                      Number(event.target.value),
+                    )
+                  }
+                />
+                <i>turns/s</i>
+              </span>
+            </label>
+            <label className="wide-field">
               Custom rig name
               <input
                 value={rigDraft.name}
@@ -3303,19 +3368,48 @@ export function BackingCoachApp() {
             ))}
           </div>
           <p className="form-note">
-            The preset uses metres and radians internally. Applying a custom rig
-            restarts the current attempt.
+            The coach path assumes the wheel can turn no faster than this rate;
+            0.5 turns/s is the default. The preset uses metres and radians
+            internally. Applying changes restarts the current attempt.
           </p>
           <div className="modal-actions">
             <button
               className="primary-button"
               type="button"
               onClick={() => {
+                const appliedRate = finiteNumber(
+                  maxSteeringWheelTurnsPerSecondDraft,
+                  DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND,
+                  0.1,
+                  2,
+                );
+                const appliedRig = rigUseCustomDraft
+                  ? sanitizeRigForm(rigDraft)
+                  : customRig;
+                setMaxSteeringWheelTurnsPerSecond(appliedRate);
                 setUseCustomRig(rigUseCustomDraft);
                 if (rigUseCustomDraft) {
-                  const sanitized = sanitizeRigForm(rigDraft);
-                  setRigDraft(sanitized);
-                  setCustomRig(sanitized);
+                  setRigDraft(appliedRig);
+                  setCustomRig(appliedRig);
+                }
+                try {
+                  window.localStorage.setItem(
+                    SETTINGS_KEY,
+                    JSON.stringify({
+                      difficulty,
+                      side,
+                      mode,
+                      ghostOn,
+                      predictionOn,
+                      cuesOn,
+                      soundOn,
+                      maxSteeringWheelTurnsPerSecond: appliedRate,
+                      useCustomRig: rigUseCustomDraft,
+                      customRig: appliedRig,
+                    } satisfies SavedSettings),
+                  );
+                } catch {
+                  // A private browser can reject storage; the simulator still works.
                 }
                 setActivePanel(null);
               }}

@@ -165,6 +165,62 @@ test("rejects obstacle-crossing paths and cannot accept a blocked target", () =>
   assert.match(blocked.message, /No .*found/i);
 });
 
+test("fine-validates recovery controls for transient collisions", () => {
+  const start = {
+    truckRearAxle: {
+      x: 29.051931015215814,
+      y: 7.921598147600889,
+    },
+    truckHeadingRad: -0.49510795297679633,
+    trailerHeadingRad: 0.40739071739003574,
+  };
+  const obstacle = {
+    id: "entry-tree-east",
+    kind: "circle",
+    center: { x: 26.77, y: 9.45 },
+    radiusM: 0.34,
+  };
+  const input = { steeringWheelDeg: -544, speedMps: 0.8 };
+  const durationSeconds = 0.15;
+  const endState = advanceRig(start, input, durationSeconds);
+  const plan = {
+    ok: true,
+    targetTrailerAxlePose: getTrailerPose(endState),
+    goalTolerance: {
+      positionM: 0.01,
+      headingRad: degreesToRadians(1),
+      finalArticulationRad: degreesToRadians(60),
+    },
+    controls: [
+      {
+        gear: "forward",
+        speedMps: input.speedMps,
+        steeringWheelDeg: input.steeringWheelDeg,
+        durationSeconds,
+        distanceM: input.speedMps * durationSeconds,
+        startSampleIndex: 0,
+        endSampleIndex: 1,
+      },
+    ],
+    samples: [{ state: start }],
+    endState,
+    stats: {
+      expandedNodes: 1,
+      generatedNodes: 1,
+      elapsedMilliseconds: 0,
+      closestTrailerDistanceM: 0,
+      gearChanges: 0,
+    },
+  };
+
+  assert.equal(getRigCollisions(endState, [obstacle]).length, 0);
+  const validation = validateRecoveryPlan(plan, {
+    obstacles: [obstacle],
+  });
+  assert.equal(validation.valid, false);
+  assert.match(validation.reason, /obstacle|unsafe/);
+});
+
 test("enforces deterministic node and time caps", () => {
   const start = createRigState();
   const target = { position: { x: 30, y: 20 }, headingRad: Math.PI / 2 };

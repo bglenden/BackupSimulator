@@ -151,8 +151,19 @@ test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
     setupTrailerHeadingDeg < -12 && setupTrailerHeadingDeg > -20,
     "the scoop should pre-angle the trailer toward the entrance",
   );
-  assert.ok(finalError.distanceM < 0.08);
-  assert.ok(Math.abs(finalError.headingRad) < degreesToRadians(1));
+  assert.ok(
+    finalError.distanceM < 0.08,
+    `expected final distance under 0.08 m, received ${finalError.distanceM} at ${JSON.stringify(getTrailerPose(guide.endState))}; setup ${JSON.stringify(guide.setupState)}; steering ${Math.min(...guide.backingSteeringWheelDeg)}..${Math.max(...guide.backingSteeringWheelDeg)}; articulation ${getArticulationAngleRad(guide.endState) * (180 / Math.PI)}°`,
+  );
+  assert.ok(
+    Math.abs(finalError.headingRad) < degreesToRadians(1),
+    `expected final heading under 1°, received ${finalError.headingRad * (180 / Math.PI)}°`,
+  );
+  closeTo(
+    getTrailerRearCenterPoint(guide.endState).x,
+    target.position.x,
+    0.03,
+  );
   assert.ok(
     guide.maximumAbsArticulationRad <
       degreesToRadians(DEFAULT_RIG_CONFIG.articulation.warningAngleDeg - 10),
@@ -174,6 +185,11 @@ test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
       getTrailerPose(passengerGuide.endState).position.x -
         getTrailerPose(guide.endState).position.x,
     ) < 1e-8,
+  );
+  closeTo(
+    getTrailerRearCenterPoint(passengerGuide.endState).x,
+    target.position.x,
+    0.03,
   );
 
   const learnObstacles = [
@@ -219,6 +235,31 @@ test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
   for (const state of perturbedBacking.states) {
     assert.equal(rigSelfIntersects(state), false);
   }
+});
+
+test("coaching paths respect a realistic steering-wheel turn rate", () => {
+  const guide = buildCampsiteCoachingGuide(
+    createRigState({ x: 10, y: 14 }, 0, 0),
+    1,
+    DEFAULT_RIG_CONFIG,
+    { maxSteeringWheelTurnsPerSecond: 0.5 },
+  );
+  const maximumSetupDeltaDeg = Math.max(
+    ...guide.setupSteeringWheelDeg.slice(1).map((command, index) =>
+      Math.abs(command - guide.setupSteeringWheelDeg[index]),
+    ),
+  );
+  const maximumBackingDeltaDeg = Math.max(
+    ...guide.backingSteeringWheelDeg.slice(1).map((command, index) =>
+      Math.abs(command - guide.backingSteeringWheelDeg[index]),
+    ),
+  );
+
+  // Setup samples are at most 0.16 seconds apart; backing samples are 0.12
+  // seconds apart. At 0.5 turns/second those permit 28.8° and 21.6° changes.
+  assert.ok(maximumSetupDeltaDeg <= 28.8 + 1e-9);
+  assert.ok(maximumBackingDeltaDeg <= 21.6 + 1e-9);
+  closeTo(guide.backingSteeringWheelDeg[0], 0);
 });
 
 test("curved backing evolves truck and trailer articulation deterministically", () => {

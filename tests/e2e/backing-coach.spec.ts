@@ -3,8 +3,6 @@ import { expect, test } from "@playwright/test";
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.localStorage.setItem("backing-coach-welcome-v1", "seen");
-    window.localStorage.removeItem("backing-coach-settings-v1");
-    window.localStorage.removeItem("backing-coach-history-v1");
   });
   await page.goto("/");
   await expect(page.locator(".app-shell")).toHaveAttribute(
@@ -218,6 +216,24 @@ test("guided mode marks the target steering position without the old grip box", 
   await expect(page.locator(".wheel-guide-readout")).toHaveCount(0);
 });
 
+test("the maximum guided steering rate is configurable", async ({ page }) => {
+  await page.getByRole("button", { name: "Rig setup" }).click();
+  const rate = page.getByLabel("Maximum guided steering rate");
+  await expect(rate).toHaveValue("0.5");
+  await rate.fill("0.3");
+  await page.getByRole("button", { name: "Apply rig" }).click();
+
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+  );
+  await page.getByRole("button", { name: "Rig setup" }).click();
+  await expect(
+    page.getByLabel("Maximum guided steering rate"),
+  ).toHaveValue("0.3");
+});
+
 test("the steering wheel supports direct mouse input and keyboard centering", async ({
   page,
 }) => {
@@ -288,6 +304,145 @@ test("one uninterrupted circular mouse drag reaches both multi-turn steering loc
   }
 });
 
+test("a guided recovery can move away from contact without reopening the incident", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "laptop",
+    "The recovery reproduction needs one representative browser size.",
+  );
+
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+  );
+  const browserNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(browserNow + 1_000));
+
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const phase = page.locator(".simulator-status .eyebrow");
+  const cue = page.locator(".simulator-status .status-copy");
+  const setWheelTo = async (targetDeg: number) => {
+    await wheel.evaluate((element, requestedDeg) => {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Home",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      const key = requestedDeg >= 0 ? "ArrowLeft" : "ArrowRight";
+      const count = Math.round(Math.abs(requestedDeg) / 12);
+      for (let index = 0; index < count; index += 1) {
+        element.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+    }, targetDeg);
+  };
+  const followGuideForStep = async () => {
+    await setWheelTo(
+      Number(await wheel.getAttribute("data-guide-target-deg")),
+    );
+    await page.clock.runFor(120);
+  };
+
+  await page.getByRole("button", { name: "Driver side" }).click();
+  await page.getByRole("button", { name: "Unassisted" }).click();
+  await page.getByRole("button", { name: "Guided" }).click();
+
+  await page.keyboard.down("ArrowUp");
+  for (let step = 0; step < 360; step += 1) {
+    if ((await phase.textContent()) === "Setup ready") break;
+    await followGuideForStep();
+  }
+  await page.keyboard.up("ArrowUp");
+  await expect(phase).toHaveText("Setup ready");
+  await expect(cue).toContainText("centre the wheel before reversing");
+  await setWheelTo(
+    Number(await wheel.getAttribute("data-guide-target-deg")),
+  );
+  await expect(cue).toContainText("wheel is centred");
+
+  await page.keyboard.down("ArrowDown");
+  for (let step = 0; step < 145; step += 1) {
+    await followGuideForStep();
+  }
+  const currentTarget = Number(
+    await wheel.getAttribute("data-guide-target-deg"),
+  );
+  await setWheelTo(currentTarget >= 0 ? -544 : 544);
+  for (let step = 0; step < 180; step += 1) {
+    if ((await page.locator(".incident-banner").count()) > 0) break;
+    await page.clock.runFor(120);
+  }
+  await page.keyboard.up("ArrowDown");
+  await expect(page.locator(".incident-banner")).toBeVisible();
+  const hitchAngleText = await page
+    .getByRole("region", { name: "Live telemetry" })
+    .locator(".telemetry-card")
+    .filter({ hasText: "Hitch angle" })
+    .locator("strong")
+    .textContent();
+  expect(
+    Number(hitchAngleText?.replace("°", "")),
+    "the reproduction should reach the same caution-angle contact class",
+  ).toBeGreaterThanOrEqual(45);
+
+  await page
+    .locator(".incident-banner")
+    .getByRole("button", { name: "Guide a recovery" })
+    .click();
+  await expect(phase).toHaveText("Guided recovery");
+  await expect(page.locator(".incident-banner")).toHaveCount(0);
+  await expect(page.locator(".canvas-legend")).toContainText(
+    "Recovery route",
+  );
+  await expect(page.locator(".canvas-legend")).not.toContainText(
+    "Rear prediction",
+  );
+
+  let heldKey: "ArrowUp" | "ArrowDown" | null = null;
+  let previousCue = "";
+  for (let step = 0; step < 600; step += 1) {
+    if ((await phase.textContent()) !== "Guided recovery") break;
+    const cueText = (await cue.textContent()) ?? "";
+    const requestedKey = cueText.includes("hold ↑")
+      ? "ArrowUp"
+      : cueText.includes("hold ↓")
+        ? "ArrowDown"
+        : null;
+    if (cueText !== previousCue) {
+      if (heldKey) await page.keyboard.up(heldKey);
+      heldKey = null;
+      await setWheelTo(
+        Number(await wheel.getAttribute("data-guide-target-deg")),
+      );
+      previousCue = cueText;
+    }
+    if (requestedKey !== heldKey) {
+      if (heldKey) await page.keyboard.up(heldKey);
+      if (requestedKey) await page.keyboard.down(requestedKey);
+      heldKey = requestedKey;
+    }
+    await followGuideForStep();
+    expect(
+      await page.locator(".incident-banner").count(),
+      `contact reopened while following recovery cue: ${cueText}`,
+    ).toBe(0);
+  }
+  if (heldKey) await page.keyboard.up(heldKey);
+
+  await expect(phase).not.toHaveText("Guided recovery");
+  await expect(page.locator(".incident-banner")).toHaveCount(0);
+});
+
 test("the live coaching cues complete the canonical back-in without contact", async ({
   page,
 }, testInfo) => {
@@ -330,15 +485,21 @@ test("the live coaching cues complete the canonical back-in without contact", as
       }
     }, targetDeg);
   };
-
   await page.keyboard.down("ArrowUp");
-  await page.clock.runFor(21_495);
-  await setWheelTo(-280);
-  await page.clock.runFor(6_500);
-  await setWheelTo(360);
-  await page.clock.runFor(4_500);
+  for (let step = 0; step < 360; step += 1) {
+    if ((await phase.textContent()) === "Setup ready") break;
+    await setWheelTo(
+      Number(await wheel.getAttribute("data-guide-target-deg")),
+    );
+    await page.clock.runFor(120);
+  }
   await page.keyboard.up("ArrowUp");
   await expect(phase).toHaveText("Setup ready");
+  await expect(cue).toContainText("centre the wheel before reversing");
+  await setWheelTo(
+    Number(await wheel.getAttribute("data-guide-target-deg")),
+  );
+  await expect(cue).toContainText("wheel is centred");
 
   await page.keyboard.down("ArrowDown");
   for (let step = 0; step < 240; step += 1) {
@@ -346,17 +507,9 @@ test("the live coaching cues complete the canonical back-in without contact", as
     if (phaseText === "Stop here") break;
 
     const cueText = (await cue.textContent()) ?? "";
-    const turnTarget = cueText.match(
-      /(?:aim for|Hold near) ([0-9]+\.[0-9]+) turns (left|right)/,
+    await setWheelTo(
+      Number(await wheel.getAttribute("data-guide-target-deg")),
     );
-    if (/centre the wheel/i.test(cueText)) {
-      await setWheelTo(0);
-    } else if (turnTarget) {
-      const turns = Number(turnTarget[1]);
-      await setWheelTo(
-        turns * 360 * (turnTarget[2] === "left" ? 1 : -1),
-      );
-    }
     await page.clock.runFor(120);
     expect(
       await page.locator(".incident-banner").count(),

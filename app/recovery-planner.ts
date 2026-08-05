@@ -13,6 +13,7 @@
  */
 
 import {
+  DEFAULT_PHYSICS_STEP_SECONDS,
   DEFAULT_RIG_CONFIG,
   computeTrailerPlacementError,
   degreesToRadians,
@@ -896,7 +897,7 @@ export function planRecovery(
             controlsFromGoal(successor),
             options,
           );
-          return {
+          const candidate: RecoveryPlan = {
             ok: true,
             targetTrailerAxlePose,
             goalTolerance: {
@@ -916,6 +917,12 @@ export function planRecovery(
               path.controls,
             ),
           };
+          if (
+            !validateRecoveryPlan(candidate, plannerOptions).valid
+          ) {
+            continue;
+          }
+          return candidate;
         }
         const key = quantizedKey(primitive.state, gear, options.config);
         const knownCost = bestCost.get(key);
@@ -987,6 +994,13 @@ export function validateRecoveryPlan(
         plan.goalTolerance.truckHeadingToleranceRad,
     },
   );
+  const fineValidationOptions: ResolvedOptions = {
+    ...options,
+    collisionCheckDistanceM: Math.min(
+      options.collisionCheckDistanceM,
+      options.speedMps * DEFAULT_PHYSICS_STEP_SECONDS,
+    ),
+  };
   let state = initialState;
 
   for (let index = 0; index < plan.controls.length; index += 1) {
@@ -1011,7 +1025,7 @@ export function validateRecoveryPlan(
         steeringWheelDeg: control.steeringWheelDeg,
         durationSeconds: control.durationSeconds,
       },
-      options,
+      fineValidationOptions,
       Number.POSITIVE_INFINITY,
     );
     if (primitive.status !== "ok") {

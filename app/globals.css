@@ -478,6 +478,10 @@ input:disabled {
   border-top-style: dotted;
 }
 
+.legend-line.recovery {
+  border-color: var(--orange);
+}
+
 .legend-line.actual {
   border-color: rgba(31, 41, 34, 0.48);
   border-top-style: solid;
