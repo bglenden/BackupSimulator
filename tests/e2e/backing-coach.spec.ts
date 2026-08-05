@@ -170,7 +170,7 @@ test("the steering wheel supports direct mouse input and keyboard centering", as
   await expect(wheel).toHaveAttribute("aria-valuenow", "0");
 });
 
-test("one uninterrupted mouse drag reaches both multi-turn steering locks", async ({
+test("one uninterrupted circular mouse drag reaches both multi-turn steering locks", async ({
   page,
 }) => {
   const wheel = page.getByRole("slider", { name: "Steering wheel" });
@@ -185,10 +185,12 @@ test("one uninterrupted mouse drag reaches both multi-turn steering locks", asyn
     await wheel.press("Home");
     await page.mouse.move(centreX, centreY + radius);
     await page.mouse.down();
-    for (let step = 1; step <= 12; step += 1) {
+    for (let step = 1; step <= 54; step += 1) {
+      const angle =
+        Math.PI / 2 + direction * Math.PI * 3 * (step / 54);
       await page.mouse.move(
-        centreX + direction * box.width * 0.72 * (step / 12),
-        centreY + radius,
+        centreX + Math.cos(angle) * radius,
+        centreY + Math.sin(angle) * radius,
       );
     }
     await page.mouse.up();
@@ -197,8 +199,8 @@ test("one uninterrupted mouse drag reaches both multi-turn steering locks", asyn
       await wheel.getAttribute("aria-valuenow"),
     );
     expect(
-      rotationDeg * direction,
-      "one uninterrupted drag should reach the corresponding steering lock",
+      rotationDeg * -direction,
+      "one uninterrupted circular drag should reach the corresponding steering lock",
     ).toBeGreaterThan(500);
     await expect(page.locator(".wheel-turn-counter")).toContainText(
       "1.5×",
@@ -209,7 +211,11 @@ test("one uninterrupted mouse drag reaches both multi-turn steering locks", asyn
     );
     await expect(page.locator(".wheel-wrap-spiral")).toHaveAttribute(
       "data-direction",
-      direction > 0 ? "left" : "right",
+      direction > 0 ? "right" : "left",
+    );
+    await expect(page.locator(".wheel-wrap-spiral")).toHaveAttribute(
+      "data-wrap",
+      "second",
     );
   }
 });

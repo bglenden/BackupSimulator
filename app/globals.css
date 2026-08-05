@@ -751,7 +751,7 @@ kbd {
 }
 
 .driving-wheel-overlay {
-  width: 172px;
+  width: 188px;
   padding: 8px;
   position: absolute;
   z-index: 4;
@@ -782,11 +782,13 @@ kbd {
 }
 
 .driving-wheel-overlay .steering-wheel-hitbox {
-  width: 128px;
+  width: 144px;
   margin-top: 0;
 }
 
 .driving-wheel-overlay .steering-wheel {
+  width: 64%;
+  height: 64%;
   border-width: 10px;
 }
 
@@ -1500,7 +1502,7 @@ kbd {
   }
 
   .driving-wheel-overlay {
-    width: 144px;
+    width: 156px;
     padding: 7px;
   }
 
@@ -1513,7 +1515,7 @@ kbd {
   }
 
   .driving-wheel-overlay .steering-wheel-hitbox {
-    width: 104px;
+    width: 120px;
   }
 
   .driving-wheel-overlay .grip-readout {

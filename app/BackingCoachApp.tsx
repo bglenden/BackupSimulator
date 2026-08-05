@@ -1340,12 +1340,6 @@ export function BackingCoachApp() {
   const tutorialOriginRef = useRef<Point>({ x: 15, y: 14 });
   const dragRef = useRef<{
     lastAngle: number;
-    lastClientX: number;
-    lastClientY: number;
-    tangentX: number;
-    tangentY: number;
-    degreesPerPixel: number;
-    linearScrub: boolean;
     pointerId: number;
   } | null>(null);
 
@@ -1360,8 +1354,8 @@ export function BackingCoachApp() {
 
     const centre = canvas.width / 2;
     const fullSpiralAngle = Math.PI * 3;
-    const innerRadius = canvas.width * 0.42;
-    const outerRadius = canvas.width * 0.47;
+    const innerRadius = canvas.width * 0.356;
+    const outerRadius = canvas.width * 0.466;
     const maximumWheelDeg = maximumSteeringWheelAngleDeg(
       rigConfig.steering,
     );
@@ -1382,11 +1376,17 @@ export function BackingCoachApp() {
         y: centre + Math.sin(angle) * radius,
       };
     };
-    const traceSpiral = (endFraction: number) => {
-      const steps = Math.max(2, Math.ceil(120 * endFraction));
+    const traceSpiral = (
+      startFraction: number,
+      endFraction: number,
+    ) => {
+      const span = endFraction - startFraction;
+      const steps = Math.max(2, Math.ceil(120 * span));
       context.beginPath();
       for (let step = 0; step <= steps; step += 1) {
-        const point = pointAt((step / steps) * endFraction);
+        const point = pointAt(
+          startFraction + (step / steps) * span,
+        );
         if (step === 0) context.moveTo(point.x, point.y);
         else context.lineTo(point.x, point.y);
       }
@@ -1396,41 +1396,64 @@ export function BackingCoachApp() {
     context.lineCap = "round";
     context.lineJoin = "round";
 
-    traceSpiral(1);
-    context.lineWidth = 7;
-    context.strokeStyle = "rgba(39, 52, 45, 0.2)";
-    context.stroke();
-
-    const oneTurnPoint = pointAt(2 / 3);
-    context.beginPath();
-    context.arc(oneTurnPoint.x, oneTurnPoint.y, 5, 0, Math.PI * 2);
-    context.fillStyle =
-      progress >= 2 / 3
-        ? wheelDeg < 0
-          ? "#77b5bd"
-          : "#e6a04b"
-        : "#f8f4eb";
-    context.fill();
-    context.lineWidth = 2;
-    context.strokeStyle = "rgba(39, 52, 45, 0.72)";
+    traceSpiral(0, 1);
+    context.lineWidth = 4;
+    context.strokeStyle = "rgba(39, 52, 45, 0.24)";
     context.stroke();
 
     if (progress > 0.002) {
-      traceSpiral(progress);
-      context.lineWidth = 8;
-      context.strokeStyle = wheelDeg < 0 ? "#77b5bd" : "#e6a04b";
+      const oneTurnFraction = 2 / 3;
+      const firstTurnEnd = Math.min(progress, oneTurnFraction);
+      const firstTurnColor =
+        wheelDeg < 0 ? "#77b5bd" : "#e6a04b";
+      const secondTurnColor =
+        wheelDeg < 0 ? "#2d7f89" : "#c95f1e";
       context.shadowColor =
         wheelDeg < 0
-          ? "rgba(81, 156, 167, 0.48)"
-          : "rgba(226, 137, 39, 0.48)";
-      context.shadowBlur = 8;
-      context.stroke();
-      context.shadowBlur = 0;
+          ? "rgba(81, 156, 167, 0.38)"
+          : "rgba(226, 137, 39, 0.38)";
+      context.shadowBlur = 5;
 
+      traceSpiral(0, firstTurnEnd);
+      context.lineWidth = 5;
+      context.strokeStyle = firstTurnColor;
+      context.stroke();
+
+      if (progress > oneTurnFraction) {
+        traceSpiral(oneTurnFraction, progress);
+        context.strokeStyle = secondTurnColor;
+        context.stroke();
+      }
+      context.shadowBlur = 0;
+    }
+
+    const oneTurnPoint = pointAt(2 / 3);
+    context.beginPath();
+    context.arc(oneTurnPoint.x, oneTurnPoint.y, 7, 0, Math.PI * 2);
+    context.fillStyle = "#fffdf7";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = "rgba(39, 52, 45, 0.86)";
+    context.stroke();
+    context.fillStyle = "#27342d";
+    context.font =
+      "800 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("1", oneTurnPoint.x, oneTurnPoint.y + 0.5);
+
+    if (progress > 0.002) {
       const endPoint = pointAt(progress);
       context.beginPath();
       context.arc(endPoint.x, endPoint.y, 6, 0, Math.PI * 2);
-      context.fillStyle = wheelDeg < 0 ? "#4e919a" : "#cc7421";
+      context.fillStyle =
+        progress > 2 / 3
+          ? wheelDeg < 0
+            ? "#2d7f89"
+            : "#c95f1e"
+          : wheelDeg < 0
+            ? "#4e919a"
+            : "#cc7421";
       context.fill();
       context.lineWidth = 3;
       context.strokeStyle = "#fffdf7";
@@ -2151,14 +2174,6 @@ export function BackingCoachApp() {
     setLastGrip(position);
     dragRef.current = {
       lastAngle: angle,
-      lastClientX: event.clientX,
-      lastClientY: event.clientY,
-      tangentX: -y / radius,
-      tangentY: -x / radius,
-      degreesPerPixel:
-        maximumSteeringWheelAngleDeg(rigConfig.steering) /
-        (rect.width * 0.68),
-      linearScrub: event.pointerType !== "touch",
       pointerId: event.pointerId,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -2168,18 +2183,6 @@ export function BackingCoachApp() {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    if (drag.linearScrub) {
-      const deltaX = event.clientX - drag.lastClientX;
-      const deltaY = event.clientY - drag.lastClientY;
-      drag.lastClientX = event.clientX;
-      drag.lastClientY = event.clientY;
-      const tangentPixels =
-        deltaX * drag.tangentX + deltaY * drag.tangentY;
-      setWheel(
-        wheelDegRef.current + tangentPixels * drag.degreesPerPixel,
-      );
-      return;
-    }
     const x = event.clientX - (rect.left + rect.width / 2);
     const y = rect.top + rect.height / 2 - event.clientY;
     if (Math.hypot(x, y) < rect.width * 0.19) return;
@@ -2523,7 +2526,7 @@ export function BackingCoachApp() {
     }
     if (tutorialActive) {
       return [
-        "Grab the wheel at the bottom or top and drag sideways. Keep holding for multiple turns.",
+        "Grab the wheel at the bottom or top and trace a circle. Keep holding for multiple turns.",
         "Center the wheel, then hold ↓. Releasing ↓ stops the rig.",
         "Grip the bottom, turn the wheel, and hold ↓ to create trailer angle.",
         "Grip the top and chase the trailer until the hitch angle returns near zero.",
@@ -2794,6 +2797,9 @@ export function BackingCoachApp() {
                         ? "right"
                         : "centred"
                   }
+                  data-wrap={
+                    steeringWheelTurns >= 1 ? "second" : "first"
+                  }
                   aria-hidden="true"
                 />
                 <div
@@ -2817,7 +2823,7 @@ export function BackingCoachApp() {
               <p className="grip-readout">
                 {lastGrip
                   ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip · keep holding`
-                  : "Grab once · drag to turn"}
+                  : "Grab once · circle to turn"}
                 <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {steeringWheelTurns.toFixed(1)} / {steeringWheelLimitTurns.toFixed(1)} turns</span>
               </p>
             </section>
