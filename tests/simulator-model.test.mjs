@@ -114,7 +114,7 @@ test("moves an aligned rig straight forward and reverse while preserving constra
 test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
   const start = createRigState({ x: 10, y: 14 }, 0, 0);
   const target = {
-    position: { x: 23.5, y: 24.75 },
+    position: { x: 23.5, y: 24.9 },
     headingRad: -Math.PI / 2,
   };
   const guide = buildCampsiteCoachingGuide(start, 1);

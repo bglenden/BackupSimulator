@@ -21,6 +21,7 @@ import {
   computeTrailerPlacementError,
   createRigState,
   getArticulationAngleRad,
+  getBackingCoachSteeringTarget,
   getHitchPoint,
   getMinimumRigClearanceM,
   getRigBodyPolygons,
@@ -81,6 +82,8 @@ interface Scenario {
 interface GhostPath {
   setup: Point[];
   backing: Point[];
+  backingStates: readonly RigState[];
+  backingSteeringWheelDeg: readonly number[];
   setupState: RigState;
 }
 
@@ -148,7 +151,7 @@ interface SavedSettings {
 const SETTINGS_KEY = "backing-coach-settings-v1";
 const HISTORY_KEY = "backing-coach-history-v1";
 const WELCOME_KEY = "backing-coach-welcome-v1";
-const WORLD = { minX: 0, maxX: 38, minY: 0, maxY: 28 };
+const WORLD = { minX: 0, maxX: 40, minY: 0, maxY: 28 };
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 
@@ -413,7 +416,7 @@ function makeScenario(
     width: geometry.padWidth,
     height: Math.abs(farY - entranceY),
   };
-  const targetY = roadCenterY + sideSign * 10.75;
+  const targetY = roadCenterY + sideSign * 10.9;
   const targetPose: Pose = {
     position: { x: padCenterX, y: targetY },
     headingRad: -sideSign * Math.PI * 0.5,
@@ -492,17 +495,24 @@ function makeGhostPath(
     scenario.sideSign,
     config,
   );
-  const backing = replannedFrom
+  const backingGuide = replannedFrom
     ? buildCampsiteBackingGuide(
         replannedFrom,
         scenario.sideSign,
         config,
-      ).rearPath
-    : canonical.backingRearPath;
+      )
+    : null;
 
   return {
     setup: replannedFrom ? [] : [...canonical.setupRearPath],
-    backing: [...backing],
+    backing: [
+      ...(backingGuide?.rearPath ?? canonical.backingRearPath),
+    ],
+    backingStates:
+      backingGuide?.states ?? canonical.backingStates,
+    backingSteeringWheelDeg:
+      backingGuide?.steeringWheelDeg ??
+      canonical.backingSteeringWheelDeg,
     setupState: canonical.setupState,
   };
 }
@@ -1319,6 +1329,9 @@ export function BackingCoachApp() {
   const recoveryRef = useRef(false);
   const recoveryPlanRef = useRef<RecoveryPlan | null>(null);
   const recoverySampleIndexRef = useRef(0);
+  const backingGuideSampleIndexRef = useRef(0);
+  const backingElapsedSecondsRef = useRef(0);
+  const backingInitialArticulationRef = useRef(0);
   const attemptCompletedRef = useRef(false);
   const blockedRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -1455,6 +1468,9 @@ export function BackingCoachApp() {
     setRecoveryPlan(null);
     recoverySampleIndexRef.current = 0;
     setRecoverySampleIndex(0);
+    backingGuideSampleIndexRef.current = 0;
+    backingElapsedSecondsRef.current = 0;
+    backingInitialArticulationRef.current = 0;
     setReplannedFrom(null);
     setResult(null);
     attemptCompletedRef.current = false;
@@ -1732,6 +1748,16 @@ export function BackingCoachApp() {
               if (!hasReversedRef.current) {
                 hasReversedRef.current = true;
                 setHasReversed(true);
+                if (!tutorialActive && !recoveryRef.current) {
+                  backingGuideSampleIndexRef.current = 0;
+                  backingElapsedSecondsRef.current = 0;
+                  backingInitialArticulationRef.current =
+                    getArticulationAngleRad(previous);
+                  setReplannedFrom(previous);
+                }
+              }
+              if (!tutorialActive && !recoveryRef.current) {
+                backingElapsedSecondsRef.current += deltaSeconds;
               }
               forwardEpisodeDistanceRef.current = 0;
               forwardEpisodeCountedRef.current = false;
@@ -1855,6 +1881,10 @@ export function BackingCoachApp() {
                 setRecoveryActive(false);
                 recoveryPlanRef.current = null;
                 setRecoveryPlan(null);
+                backingGuideSampleIndexRef.current = 0;
+                backingElapsedSecondsRef.current = 0;
+                backingInitialArticulationRef.current =
+                  getArticulationAngleRad(next);
                 setReplannedFrom(next);
                 setAnnouncement(
                   "Reset established. A new backing guide now begins here.",
@@ -2132,6 +2162,10 @@ export function BackingCoachApp() {
     }
     if (plan.controls.length === 0) {
       setIncident(null);
+      backingGuideSampleIndexRef.current = 0;
+      backingElapsedSecondsRef.current = 0;
+      backingInitialArticulationRef.current =
+        getArticulationAngleRad(rigStateRef.current);
       setReplannedFrom(rigStateRef.current);
       setAssisted(true);
       setAnnouncement(
@@ -2174,6 +2208,12 @@ export function BackingCoachApp() {
     );
     hasReversedRef.current = hadReversed;
     setHasReversed(hadReversed);
+    backingGuideSampleIndexRef.current = hadReversed
+      ? Math.max(0, backingGuideSampleIndexRef.current - 40)
+      : 0;
+    backingElapsedSecondsRef.current = hadReversed
+      ? Math.max(0, backingElapsedSecondsRef.current - 3)
+      : 0;
     rigStateRef.current = frame.state;
     setRigState(frame.state);
     wheelDegRef.current = frame.steeringWheelDeg;
@@ -2260,33 +2300,106 @@ export function BackingCoachApp() {
       : hitchAngleDeg >= rigConfig.articulation.warningAngleDeg
         ? "Caution"
         : "Safe";
+  const setupPositionToleranceM = {
+    learn: 0.65,
+    practice: 0.4,
+    challenge: 0.18,
+  }[difficulty];
+  const setupTruckHeadingToleranceRad = {
+    learn: 0.1,
+    practice: 0.07,
+    challenge: 0.03,
+  }[difficulty];
+  const setupTrailerHeadingToleranceRad = {
+    learn: 0.12,
+    practice: 0.08,
+    challenge: 0.04,
+  }[difficulty];
   const setupReached =
     Math.hypot(
       displayedState.truckRearAxle.x - ghostPath.setupState.truckRearAxle.x,
       displayedState.truckRearAxle.y - ghostPath.setupState.truckRearAxle.y,
-    ) <= 1.25 &&
+    ) <= setupPositionToleranceM &&
     Math.abs(
       normalizeAngle(
         displayedState.truckHeadingRad -
           ghostPath.setupState.truckHeadingRad,
       ),
-    ) <= 0.16 &&
+    ) <= setupTruckHeadingToleranceRad &&
     Math.abs(
       normalizeAngle(
         displayedState.trailerHeadingRad -
           ghostPath.setupState.trailerHeadingRad,
       ),
-    ) <= 0.2;
+    ) <= setupTrailerHeadingToleranceRad;
+  const activeBackingGuide = replannedGhost ?? ghostPath;
+  let backingGuideSampleIndex = Math.min(
+    backingGuideSampleIndexRef.current,
+    Math.max(0, activeBackingGuide.backingStates.length - 1),
+  );
+  if (hasReversed && activeBackingGuide.backingStates.length > 0) {
+    let closestCost = Number.POSITIVE_INFINITY;
+    const searchEnd = Math.min(
+      activeBackingGuide.backingStates.length - 1,
+      backingGuideSampleIndex + 48,
+    );
+    for (
+      let index = backingGuideSampleIndex;
+      index <= searchEnd;
+      index += 1
+    ) {
+      const sample = activeBackingGuide.backingStates[index];
+      const positionError = Math.hypot(
+        sample.truckRearAxle.x - displayedState.truckRearAxle.x,
+        sample.truckRearAxle.y - displayedState.truckRearAxle.y,
+      );
+      const truckHeadingError = Math.abs(
+        normalizeAngle(
+          sample.truckHeadingRad - displayedState.truckHeadingRad,
+        ),
+      );
+      const trailerHeadingError = Math.abs(
+        normalizeAngle(
+          sample.trailerHeadingRad - displayedState.trailerHeadingRad,
+        ),
+      );
+      const cost =
+        positionError +
+        truckHeadingError * 0.8 +
+        trailerHeadingError * 0.65;
+      if (cost < closestCost) {
+        closestCost = cost;
+        backingGuideSampleIndex = index;
+      }
+    }
+    backingGuideSampleIndexRef.current = backingGuideSampleIndex;
+  }
+  const backingGuideProgress =
+    activeBackingGuide.backingStates.length <= 1
+      ? 0
+      : backingGuideSampleIndex /
+        (activeBackingGuide.backingStates.length - 1);
+  const liveBackingSteeringTarget = getBackingCoachSteeringTarget(
+    displayedState,
+    scenario.sideSign,
+    backingElapsedSecondsRef.current,
+    backingInitialArticulationRef.current,
+    rigConfig,
+  );
+  const backingGuideWheelDeg =
+    hasReversed && !recoveryActive
+      ? liveBackingSteeringTarget.steeringWheelDeg
+      : 0;
   const placementError = computeTrailerPlacementError(
     displayedState,
     scenario.targetPose,
     rigConfig,
   );
-  const readyToFinish =
+  const placementIsReady =
     !scenario.tutorial &&
     trailerInsidePad(displayedState, scenario, rigConfig) &&
-    Math.abs(radiansToDegrees(placementError.headingRad)) <= 8 &&
-    direction === 0;
+    Math.abs(radiansToDegrees(placementError.headingRad)) <= 8;
+  const readyToFinish = placementIsReady && direction === 0;
 
   const phase = tutorialActive
     ? `Tutorial ${tutorialStep + 1} of 4`
@@ -2298,10 +2411,10 @@ export function BackingCoachApp() {
           : "Set up the rig"
         : readyToFinish
           ? "Placement ready"
-          : hitchAngleDeg > 26
-            ? "Chase the trailer"
-            : setupReached
-              ? "Back into the pad"
+          : placementIsReady
+            ? "Stop here"
+            : liveBackingSteeringTarget.straightening
+              ? "Chase the trailer"
               : "Build the angle";
 
   const cue = (() => {
@@ -2347,13 +2460,29 @@ export function BackingCoachApp() {
     if (readyToFinish) {
       return "The trailer is aligned and fully on the pad. Stop here and finish the attempt.";
     }
-    if (hitchAngleDeg < 12) {
-      return `Use a small bottom-hand input toward the campsite and let the trailer rear begin the broad arc.`;
+    if (placementIsReady) {
+      return "The trailer is aligned and fully on the pad. Release ↓ and stop here.";
     }
-    if (hitchAngleDeg > 28) {
-      return "Chase the trailer now. Straighten early; if the line keeps tightening, stop and pull forward.";
+    const targetTurns = Math.abs(backingGuideWheelDeg / 360);
+    const targetDirection =
+      backingGuideWheelDeg > 0
+        ? "left"
+        : backingGuideWheelDeg < 0
+          ? "right"
+          : "centre";
+    const wheelDifference = Math.abs(
+      displayedWheel - backingGuideWheelDeg,
+    );
+    const grip = backingGuideProgress < 0.22 ? "bottom" : "top";
+    if (wheelDifference > 42) {
+      return targetTurns < 0.06
+        ? `Re-grip at the ${grip} and centre the wheel. Keep creeping and watch the trailer rear.`
+        : `Re-grip at the ${grip} and aim for ${targetTurns.toFixed(2)} turns ${targetDirection}. Keep the trailer rear on the coach path.`;
     }
-    return "Hold a modest angle, then start chasing as the trailer rear reaches the entrance.";
+    if (liveBackingSteeringTarget.straightening) {
+      return `Hold near ${targetTurns.toFixed(2)} turns ${targetDirection} and keep chasing. Pull forward if the rear leaves the corridor.`;
+    }
+    return `Hold near ${targetTurns.toFixed(2)} turns ${targetDirection} and creep slowly. Correct early, before the path tightens.`;
   })();
 
   const bestForCurrent = history

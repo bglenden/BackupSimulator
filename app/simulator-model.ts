@@ -149,6 +149,7 @@ export interface CampsiteCoachingGuide {
   /** Kinematically simulated rear-center trace for the reverse maneuver. */
   readonly backingRearPath: readonly Point[];
   readonly backingStates: readonly RigState[];
+  readonly backingSteeringWheelDeg: readonly number[];
   readonly setupState: RigState;
   readonly endState: RigState;
   readonly maximumAbsArticulationRad: number;
@@ -157,8 +158,14 @@ export interface CampsiteCoachingGuide {
 export interface BackingCoachingGuide {
   readonly rearPath: readonly Point[];
   readonly states: readonly RigState[];
+  readonly steeringWheelDeg: readonly number[];
   readonly endState: RigState;
   readonly maximumAbsArticulationRad: number;
+}
+
+export interface BackingCoachSteeringTarget {
+  readonly steeringWheelDeg: number;
+  readonly straightening: boolean;
 }
 
 /** Approximate factory geometry for the user's 2017 F-150 SuperCab, 145 in WB. */
@@ -419,7 +426,7 @@ export function buildCampsiteCoachingGuide(
     1.2,
   );
   const setupControls: readonly CoachingControl[] = [
-    { steeringFraction: 0, distanceM: 15.3, direction: 1 },
+    { steeringFraction: 0, distanceM: 15.92, direction: 1 },
     {
       steeringFraction: -0.5147,
       distanceM: 4.875 * geometryScale,
@@ -467,6 +474,7 @@ export function buildCampsiteCoachingGuide(
     setupStates,
     backingRearPath: backing.rearPath,
     backingStates: backing.states,
+    backingSteeringWheelDeg: backing.steeringWheelDeg,
     setupState,
     endState: state,
     maximumAbsArticulationRad,
@@ -483,6 +491,7 @@ export function buildCampsiteBackingGuide(
     getTrailerRearCenterPoint(startState, config),
   ];
   const states: RigState[] = [startState];
+  const steeringCommands: number[] = [0];
   let state = startState;
   let maximumAbsArticulationRad = Math.abs(
     getArticulationAngleRad(startState),
@@ -490,8 +499,7 @@ export function buildCampsiteBackingGuide(
   const speedMps = -0.75;
   const deltaSeconds = 0.02;
   const maximumDurationSeconds = 26;
-  const desiredTurnArticulationRad = sideSign * degreesToRadians(32);
-  const straightenAtTrailerHeadingRad = degreesToRadians(82);
+  const initialTurnArticulationRad = getArticulationAngleRad(startState);
   const settledArticulationRad = degreesToRadians(0.5);
   const wheelLimitDeg = maximumSteeringWheelAngleDeg(config.steering);
   let straightening = false;
@@ -499,33 +507,16 @@ export function buildCampsiteBackingGuide(
   let sampleCounter = 0;
 
   while (elapsedSeconds < maximumDurationSeconds) {
-    const trailerTurnProgressRad =
-      -sideSign * normalizeAngle(state.trailerHeadingRad);
-    if (trailerTurnProgressRad >= straightenAtTrailerHeadingRad) {
-      straightening = true;
-    }
-
-    const articulationRad = getArticulationAngleRad(state);
-    const desiredArticulationRad = straightening
-      ? 0
-      : desiredTurnArticulationRad;
-    const correctionGain = straightening ? 1.1 : 0.9;
-    const desiredArticulationRate =
-      correctionGain * (desiredArticulationRad - articulationRad);
-    const truckHeadingRate =
-      (desiredArticulationRate +
-        (speedMps * Math.sin(articulationRad)) /
-          config.trailer.hitchToAxleM) /
-      (1 +
-        (config.truck.rearAxleToHitchM *
-          Math.cos(articulationRad)) /
-          config.trailer.hitchToAxleM);
-    const roadWheelAngleRad = Math.atan(
-      (truckHeadingRate * config.truck.wheelbaseM) / speedMps,
+    const steeringTarget = getBackingCoachSteeringTarget(
+      state,
+      sideSign,
+      elapsedSeconds,
+      initialTurnArticulationRad,
+      config,
     );
+    straightening = steeringTarget.straightening;
     const steeringWheelDeg = clamp(
-      radiansToDegrees(roadWheelAngleRad) *
-        config.steering.steeringRatio,
+      steeringTarget.steeringWheelDeg,
       -wheelLimitDeg,
       wheelLimitDeg,
     );
@@ -545,6 +536,7 @@ export function buildCampsiteBackingGuide(
     if (sampleCounter % 6 === 0) {
       rearPath.push(getTrailerRearCenterPoint(state, config));
       states.push(state);
+      steeringCommands.push(steeringWheelDeg);
     }
     if (
       straightening &&
@@ -561,8 +553,72 @@ export function buildCampsiteBackingGuide(
   ) {
     rearPath.push(finalRear);
     states.push(state);
+    steeringCommands.push(steeringCommands.at(-1) ?? 0);
   }
-  return { rearPath, states, endState: state, maximumAbsArticulationRad };
+  return {
+    rearPath,
+    states,
+    steeringWheelDeg: steeringCommands,
+    endState: state,
+    maximumAbsArticulationRad,
+  };
+}
+
+/**
+ * Live steering target for the gradual campsite back-in. Recomputing this
+ * from the actual rig state makes the cue recover from small human deviations
+ * instead of replaying a brittle open-loop steering schedule.
+ */
+export function getBackingCoachSteeringTarget(
+  state: RigState,
+  sideSign: 1 | -1,
+  elapsedBackingSeconds: number,
+  initialArticulationRad: number,
+  config: RigConfig = DEFAULT_RIG_CONFIG,
+): BackingCoachSteeringTarget {
+  const speedMps = -0.75;
+  const articulationRampSeconds = 2.5;
+  const desiredTurnArticulationRad = sideSign * degreesToRadians(32);
+  const trailerTurnProgressRad =
+    -sideSign * normalizeAngle(state.trailerHeadingRad);
+  const straightening =
+    trailerTurnProgressRad >= degreesToRadians(82);
+  const articulationRad = getArticulationAngleRad(state);
+  const rampFraction = clamp(
+    elapsedBackingSeconds / articulationRampSeconds,
+    0,
+    1,
+  );
+  const smoothRamp =
+    rampFraction * rampFraction * (3 - 2 * rampFraction);
+  const desiredArticulationRad = straightening
+    ? 0
+    : initialArticulationRad +
+      (desiredTurnArticulationRad - initialArticulationRad) *
+        smoothRamp;
+  const correctionGain = straightening ? 1.1 : 0.8;
+  const desiredArticulationRate =
+    correctionGain * (desiredArticulationRad - articulationRad);
+  const truckHeadingRate =
+    (desiredArticulationRate +
+      (speedMps * Math.sin(articulationRad)) /
+        config.trailer.hitchToAxleM) /
+    (1 +
+      (config.truck.rearAxleToHitchM *
+        Math.cos(articulationRad)) /
+        config.trailer.hitchToAxleM);
+  const roadWheelAngleRad = Math.atan(
+    (truckHeadingRate * config.truck.wheelbaseM) / speedMps,
+  );
+  return {
+    steeringWheelDeg: clamp(
+      radiansToDegrees(roadWheelAngleRad) *
+        config.steering.steeringRatio,
+      -maximumSteeringWheelAngleDeg(config.steering),
+      maximumSteeringWheelAngleDeg(config.steering),
+    ),
+    straightening,
+  };
 }
 
 /** Signed truck-minus-trailer articulation in [-pi, pi). */

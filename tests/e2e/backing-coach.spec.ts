@@ -169,3 +169,89 @@ test("the steering wheel supports direct mouse input and keyboard centering", as
   await wheel.press("Home");
   await expect(wheel).toHaveAttribute("aria-valuenow", "0");
 });
+
+test("the live coaching cues complete the canonical back-in without contact", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "laptop",
+    "The full maneuver needs one representative browser size.",
+  );
+
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+  );
+  const browserNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(browserNow + 1_000));
+
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const cue = page.locator(".simulator-status .status-copy");
+  const phase = page.locator(".simulator-status .eyebrow");
+  const setWheelTo = async (targetDeg: number) => {
+    await wheel.evaluate((element, requestedDeg) => {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Home",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      const key = requestedDeg >= 0 ? "ArrowLeft" : "ArrowRight";
+      const count = Math.round(Math.abs(requestedDeg) / 12);
+      for (let index = 0; index < count; index += 1) {
+        element.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+    }, targetDeg);
+  };
+
+  await page.keyboard.down("ArrowUp");
+  await page.clock.runFor(21_495);
+  await setWheelTo(-280);
+  await page.clock.runFor(6_500);
+  await setWheelTo(360);
+  await page.clock.runFor(4_500);
+  await page.keyboard.up("ArrowUp");
+  await expect(phase).toHaveText("Setup ready");
+
+  await page.keyboard.down("ArrowDown");
+  for (let step = 0; step < 240; step += 1) {
+    const phaseText = await phase.textContent();
+    if (phaseText === "Stop here") break;
+
+    const cueText = (await cue.textContent()) ?? "";
+    const turnTarget = cueText.match(
+      /(?:aim for|Hold near) ([0-9]+\.[0-9]+) turns (left|right)/,
+    );
+    if (/centre the wheel/i.test(cueText)) {
+      await setWheelTo(0);
+    } else if (turnTarget) {
+      const turns = Number(turnTarget[1]);
+      await setWheelTo(
+        turns * 360 * (turnTarget[2] === "left" ? 1 : -1),
+      );
+    }
+    await page.clock.runFor(120);
+    expect(
+      await page.locator(".incident-banner").count(),
+      `unexpected incident while following cue: ${cueText}`,
+    ).toBe(0);
+  }
+  await page.keyboard.up("ArrowDown");
+
+  await expect(phase).toHaveText("Placement ready");
+  await expect(page.locator(".incident-banner")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "Trailer aligned · Finish attempt",
+    }),
+  ).toBeVisible();
+});
