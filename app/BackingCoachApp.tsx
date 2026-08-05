@@ -2080,17 +2080,12 @@ export function BackingCoachApp() {
     if (delta > Math.PI) delta -= Math.PI * 2;
     if (delta < -Math.PI) delta += Math.PI * 2;
     const deltaDeg = radiansToDegrees(delta);
-    const remaining = Math.max(0, 155 - Math.abs(drag.accumulated));
-    const applied =
-      Math.abs(deltaDeg) > remaining
-        ? Math.sign(deltaDeg) * remaining
-        : deltaDeg;
-    drag.accumulated += applied;
+    drag.accumulated += deltaDeg;
     drag.lastAngle = angle;
-    if (remaining <= 0.5 || Math.abs(drag.accumulated) >= 154.5) {
+    if (Math.abs(drag.accumulated) >= 155) {
       setRegripHint(true);
     }
-    setWheel(wheelDegRef.current + applied);
+    setWheel(wheelDegRef.current + deltaDeg);
   };
 
   const releaseWheel = (event: React.PointerEvent<HTMLDivElement>) => {

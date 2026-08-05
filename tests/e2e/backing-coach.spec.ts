@@ -170,6 +170,41 @@ test("the steering wheel supports direct mouse input and keyboard centering", as
   await expect(wheel).toHaveAttribute("aria-valuenow", "0");
 });
 
+test("pointer input can rotate the steering wheel through its full multi-turn range", async ({
+  page,
+}) => {
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const box = await wheel.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) return;
+
+  const centreX = box.x + box.width / 2;
+  const centreY = box.y + box.height / 2;
+  const radius = box.width * 0.38;
+  for (const direction of [-1, 1]) {
+    await wheel.press("Home");
+    await page.mouse.move(centreX, centreY + radius);
+    await page.mouse.down();
+    for (let step = 1; step <= 72; step += 1) {
+      const angle =
+        Math.PI / 2 + direction * (Math.PI * 4 * step) / 72;
+      await page.mouse.move(
+        centreX + Math.cos(angle) * radius,
+        centreY + Math.sin(angle) * radius,
+      );
+    }
+    await page.mouse.up();
+
+    const rotationDeg = Number(
+      await wheel.getAttribute("aria-valuenow"),
+    );
+    expect(
+      rotationDeg * -direction,
+      "two pointer orbits should reach the corresponding steering lock",
+    ).toBeGreaterThan(500);
+  }
+});
+
 test("the live coaching cues complete the canonical back-in without contact", async ({
   page,
 }, testInfo) => {
