@@ -120,7 +120,7 @@ input:disabled {
 .status-copy,
 .rig-chip,
 .simulator-footer p,
-.grip-readout,
+.wheel-guide-readout,
 .telemetry-card p,
 .telemetry-card span,
 .best-line,
@@ -729,25 +729,91 @@ kbd {
   pointer-events: none;
 }
 
-.grip-readout {
-  min-height: 29px;
-  padding: 6px 8px;
+.wheel-guide-marker {
+  width: 12px;
+  height: 12px;
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 2px solid #27342d;
+  border-radius: 3px;
+  background: #fff09a;
+  box-shadow:
+    0 0 0 4px rgba(255, 240, 154, 0.3),
+    0 0 13px 4px rgba(245, 188, 46, 0.78);
+  animation: guide-marker-pulse 1.25s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.wheel-centre-button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  position: absolute;
+  z-index: 5;
+  top: 29px;
+  left: 50%;
+  place-items: center;
+  transform: translateX(-50%);
+  border: 2px solid #27342d;
+  border-radius: 50%;
+  background: #fffdf7;
+  color: #27342d;
+  box-shadow: 0 2px 7px rgba(29, 42, 34, 0.22);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  font-weight: 850;
+  line-height: 1;
+}
+
+.wheel-centre-button:hover {
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.wheel-centre-button:focus-visible {
+  outline: 3px solid rgba(39, 112, 122, 0.28);
+  outline-offset: 2px;
+}
+
+.wheel-guide-readout {
+  min-height: 20px;
+  margin-top: 1px;
+  padding: 3px 6px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  border-radius: 8px;
-  background: #eeeae1;
-  color: var(--ink);
-  font-size: 10px;
+  justify-content: center;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 8px;
   font-weight: 720;
 }
 
-.grip-readout span {
-  color: var(--ink-soft);
+.wheel-guide-readout i {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: 1px solid #27342d;
+  border-radius: 2px;
+  background: #fff09a;
+  box-shadow: 0 0 5px rgba(245, 188, 46, 0.7);
+}
+
+.wheel-guide-readout strong {
+  color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 9px;
-  font-weight: 560;
+  font-size: 8px;
+  font-weight: 760;
+}
+
+@keyframes guide-marker-pulse {
+  50% {
+    transform: translate(-50%, -50%) rotate(45deg) scale(1.18);
+    box-shadow:
+      0 0 0 5px rgba(255, 240, 154, 0.2),
+      0 0 16px 5px rgba(245, 188, 46, 0.9);
+  }
 }
 
 .driving-wheel-overlay {
@@ -790,16 +856,6 @@ kbd {
   width: 64%;
   height: 64%;
   border-width: 10px;
-}
-
-.driving-wheel-overlay .grip-readout {
-  min-height: 25px;
-  padding: 4px 6px;
-  font-size: 8px;
-}
-
-.driving-wheel-overlay .grip-readout span {
-  font-size: 7px;
 }
 
 .telemetry-grid {
@@ -1348,16 +1404,6 @@ kbd {
     border-width: 10px;
   }
 
-  .grip-readout {
-    min-height: 25px;
-    padding: 4px 6px;
-    font-size: 8px;
-  }
-
-  .grip-readout span {
-    font-size: 7px;
-  }
-
   .telemetry-grid {
     min-height: 0;
     grid-column: 1;
@@ -1516,14 +1562,6 @@ kbd {
 
   .driving-wheel-overlay .steering-wheel-hitbox {
     width: 120px;
-  }
-
-  .driving-wheel-overlay .grip-readout {
-    justify-content: center;
-  }
-
-  .driving-wheel-overlay .grip-readout > span {
-    display: none;
   }
 
   .segmented-control button {

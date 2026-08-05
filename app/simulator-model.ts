@@ -146,6 +146,7 @@ export interface CampsiteCoachingGuide {
   /** Kinematically simulated rear-center trace for the forward scoop. */
   readonly setupRearPath: readonly Point[];
   readonly setupStates: readonly RigState[];
+  readonly setupSteeringWheelDeg: readonly number[];
   /** Kinematically simulated rear-center trace for the reverse maneuver. */
   readonly backingRearPath: readonly Point[];
   readonly backingStates: readonly RigState[];
@@ -367,6 +368,7 @@ interface CoachingControl {
 function appendCoachingControl(
   points: Point[],
   states: RigState[],
+  steeringCommands: number[],
   initialState: RigState,
   control: CoachingControl,
   sideSign: 1 | -1,
@@ -398,6 +400,7 @@ function appendCoachingControl(
     );
     points.push(getTrailerRearCenterPoint(state, config));
     states.push(state);
+    steeringCommands.push(steeringWheelDeg);
     maximumAbsArticulationRad = Math.max(
       maximumAbsArticulationRad,
       Math.abs(getArticulationAngleRad(state)),
@@ -442,6 +445,7 @@ export function buildCampsiteCoachingGuide(
     getTrailerRearCenterPoint(startState, config),
   ];
   const setupStates: RigState[] = [startState];
+  const setupSteeringWheelDeg: number[] = [0];
   let state = startState;
   let maximumAbsArticulationRad = Math.abs(
     getArticulationAngleRad(startState),
@@ -450,6 +454,7 @@ export function buildCampsiteCoachingGuide(
     const result = appendCoachingControl(
       setupRearPath,
       setupStates,
+      setupSteeringWheelDeg,
       state,
       control,
       sideSign,
@@ -472,6 +477,7 @@ export function buildCampsiteCoachingGuide(
   return {
     setupRearPath,
     setupStates,
+    setupSteeringWheelDeg,
     backingRearPath: backing.rearPath,
     backingStates: backing.states,
     backingSteeringWheelDeg: backing.steeringWheelDeg,
@@ -575,8 +581,9 @@ export function getBackingCoachSteeringTarget(
   elapsedBackingSeconds: number,
   initialArticulationRad: number,
   config: RigConfig = DEFAULT_RIG_CONFIG,
+  backingSpeedMps = -DEFAULT_CREEP_SPEED_MPS,
 ): BackingCoachSteeringTarget {
-  const speedMps = -0.75;
+  const speedMps = Math.min(-0.05, backingSpeedMps);
   const articulationRampSeconds = 2.5;
   const desiredTurnArticulationRad = sideSign * degreesToRadians(32);
   const trailerTurnProgressRad =

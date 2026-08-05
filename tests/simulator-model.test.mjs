@@ -124,6 +124,15 @@ test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
 
   assert.ok(guide.setupRearPath.length > 100);
   assert.ok(guide.backingRearPath.length > 100);
+  assert.equal(
+    guide.setupSteeringWheelDeg.length,
+    guide.setupStates.length,
+  );
+  assert.ok(
+    Math.min(...guide.setupSteeringWheelDeg) < -250 &&
+      Math.max(...guide.setupSteeringWheelDeg) > 300,
+    "the setup guide should expose both halves of the forward steering scoop",
+  );
   assert.ok(
     Math.min(...guide.setupRearPath.map((point) => point.y)) < 13.7,
     "the setup should visibly scoop away from the driver-side campsite",

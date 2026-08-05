@@ -152,6 +152,43 @@ test("W and S remain forward and reverse aliases", async ({ page }) => {
   await expect(motion).toContainText("stopped");
 });
 
+test("a quick second direction press runs fast only until release", async ({
+  page,
+}) => {
+  const motion = page
+    .getByRole("region", { name: "Live telemetry" })
+    .locator(".telemetry-card")
+    .filter({ hasText: "Motion" });
+
+  for (const key of ["ArrowUp", "ArrowDown"]) {
+    await page.keyboard.down(key);
+    await expect(motion).toContainText("creep");
+    await page.keyboard.up(key);
+    await page.keyboard.down(key);
+    await expect(motion).toContainText("fast");
+    await page.keyboard.up(key);
+    await expect(motion).toContainText("stopped");
+  }
+});
+
+test("guided mode marks the target steering position without the old grip box", async ({
+  page,
+}) => {
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  await expect(wheel).toHaveAttribute("data-guide-visible", "true");
+  await expect(wheel).toHaveAttribute("data-guide-target-deg", "0");
+  await expect(page.locator(".wheel-guide-marker")).toBeVisible();
+  await expect(page.locator(".wheel-guide-readout")).toContainText(
+    "Guide wheel centred",
+  );
+  await expect(page.locator(".grip-readout")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Unassisted" }).click();
+  await expect(wheel).toHaveAttribute("data-guide-visible", "false");
+  await expect(page.locator(".wheel-guide-marker")).toHaveCount(0);
+  await expect(page.locator(".wheel-guide-readout")).toHaveCount(0);
+});
+
 test("the steering wheel supports direct mouse input and keyboard centering", async ({
   page,
 }) => {
@@ -166,7 +203,9 @@ test("the steering wheel supports direct mouse input and keyboard centering", as
   await page.mouse.up();
   await expect(wheel).not.toHaveAttribute("aria-valuenow", "0");
 
-  await wheel.press("Home");
+  await page
+    .getByRole("button", { name: "Centre steering wheel" })
+    .click();
   await expect(wheel).toHaveAttribute("aria-valuenow", "0");
 });
 

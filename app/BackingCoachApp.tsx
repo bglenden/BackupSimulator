@@ -56,7 +56,6 @@ type Difficulty = "learn" | "practice" | "challenge";
 type TrainingMode = "guided" | "unassisted";
 type BackingSide = "driver" | "passenger";
 type Panel = "welcome" | "rig" | "history" | "results" | "tutorialDone";
-type GripPosition = "top" | "bottom" | "side" | null;
 
 interface Rect {
   x: number;
@@ -81,6 +80,8 @@ interface Scenario {
 
 interface GhostPath {
   setup: Point[];
+  setupStates: readonly RigState[];
+  setupSteeringWheelDeg: readonly number[];
   backing: Point[];
   backingStates: readonly RigState[];
   backingSteeringWheelDeg: readonly number[];
@@ -154,6 +155,8 @@ const WELCOME_KEY = "backing-coach-welcome-v1";
 const WORLD = { minX: 0, maxX: 40, minY: 0, maxY: 28 };
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
+const FAST_SPEED_MULTIPLIER = 1.8;
+const DOUBLE_TAP_WINDOW_MS = 380;
 
 const DEFAULT_RIG_FORM: RigForm = {
   name: "My custom rig",
@@ -505,6 +508,8 @@ function makeGhostPath(
 
   return {
     setup: replannedFrom ? [] : [...canonical.setupRearPath],
+    setupStates: canonical.setupStates,
+    setupSteeringWheelDeg: canonical.setupSteeringWheelDeg,
     backing: [
       ...(backingGuide?.rearPath ?? canonical.backingRearPath),
     ],
@@ -583,6 +588,7 @@ interface DrawOptions {
   steeringWheelDeg: number;
   direction: -1 | 0 | 1;
   lastDirection: -1 | 1;
+  driveSpeedMps: number;
   ghostOn: boolean;
   predictionOn: boolean;
   ghost: GhostPath;
@@ -886,7 +892,7 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
       options.state,
       {
         steeringWheelDeg: options.steeringWheelDeg,
-        speedMps: predictionDirection * DEFAULT_CREEP_SPEED_MPS,
+        speedMps: predictionDirection * options.driveSpeedMps,
       },
       {
         durationSeconds: 3.2,
@@ -1281,8 +1287,8 @@ export function BackingCoachApp() {
   const [tutorialActive, setTutorialActive] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const [wheelDeg, setWheelDeg] = useState(0);
-  const [lastGrip, setLastGrip] = useState<GripPosition>(null);
   const [direction, setDirection] = useState<-1 | 0 | 1>(0);
+  const [fastDriving, setFastDriving] = useState(false);
   const [lastDirection, setLastDirection] = useState<-1 | 1>(1);
   const [hasReversed, setHasReversed] = useState(false);
   const [rigState, setRigState] = useState<RigState>(() =>
@@ -1314,6 +1320,11 @@ export function BackingCoachApp() {
   const directionRef = useRef<-1 | 0 | 1>(0);
   const lastDirectionRef = useRef<-1 | 1>(1);
   const speedRef = useRef(0);
+  const fastDrivingRef = useRef(false);
+  const lastDriveReleaseRef = useRef<{
+    direction: -1 | 1;
+    time: number;
+  } | null>(null);
   const elapsedRef = useRef(0);
   const keysRef = useRef(new Set<string>());
   const framesRef = useRef<AttemptFrame[]>([]);
@@ -1427,21 +1438,6 @@ export function BackingCoachApp() {
       context.shadowBlur = 0;
     }
 
-    const oneTurnPoint = pointAt(2 / 3);
-    context.beginPath();
-    context.arc(oneTurnPoint.x, oneTurnPoint.y, 7, 0, Math.PI * 2);
-    context.fillStyle = "#fffdf7";
-    context.fill();
-    context.lineWidth = 2;
-    context.strokeStyle = "rgba(39, 52, 45, 0.86)";
-    context.stroke();
-    context.fillStyle = "#27342d";
-    context.font =
-      "800 9px ui-monospace, SFMono-Regular, Menlo, monospace";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillText("1", oneTurnPoint.x, oneTurnPoint.y + 0.5);
-
     if (progress > 0.002) {
       const endPoint = pointAt(progress);
       context.beginPath();
@@ -1483,7 +1479,10 @@ export function BackingCoachApp() {
     keysRef.current.clear();
     directionRef.current = 0;
     speedRef.current = 0;
+    fastDrivingRef.current = false;
+    lastDriveReleaseRef.current = null;
     setDirection(0);
+    setFastDriving(false);
   }, []);
 
   useEffect(() => {
@@ -1694,7 +1693,7 @@ export function BackingCoachApp() {
     const updateDirectionFromKeys = () => {
       if (blockedRef.current) {
         stopMotion();
-        return;
+        return 0;
       }
       const forward =
         keysRef.current.has("ArrowUp") || keysRef.current.has("KeyW");
@@ -1703,14 +1702,21 @@ export function BackingCoachApp() {
       const next: -1 | 0 | 1 =
         forward === reverse ? 0 : forward ? 1 : -1;
       directionRef.current = next;
-      if (next === 0) speedRef.current = 0;
+      if (next === 0) {
+        speedRef.current = 0;
+        fastDrivingRef.current = false;
+        setFastDriving(false);
+      }
       setDirection(next);
       if (next !== 0) {
         lastDirectionRef.current = next;
         setLastDirection(next);
         motionBeganRef.current = true;
       }
+      return next;
     };
+    const driveDirectionForCode = (code: string): -1 | 1 =>
+      code === "ArrowUp" || code === "KeyW" ? 1 : -1;
     const isTyping = (target: EventTarget | null) => {
       const element = target as HTMLElement | null;
       return Boolean(
@@ -1726,6 +1732,19 @@ export function BackingCoachApp() {
         event.code === "KeyS"
       ) {
         event.preventDefault();
+        if (
+          !event.repeat &&
+          keysRef.current.size === 0
+        ) {
+          const requestedDirection = driveDirectionForCode(event.code);
+          const lastRelease = lastDriveReleaseRef.current;
+          const isFast =
+            lastRelease?.direction === requestedDirection &&
+            performance.now() - lastRelease.time <=
+              DOUBLE_TAP_WINDOW_MS;
+          fastDrivingRef.current = isFast;
+          setFastDriving(isFast);
+        }
         keysRef.current.add(event.code);
         updateDirectionFromKeys();
       }
@@ -1738,8 +1757,15 @@ export function BackingCoachApp() {
         event.code === "KeyS"
       ) {
         event.preventDefault();
+        const releasedDirection = driveDirectionForCode(event.code);
         keysRef.current.delete(event.code);
-        updateDirectionFromKeys();
+        const next = updateDirectionFromKeys();
+        if (next === 0 && !blockedRef.current) {
+          lastDriveReleaseRef.current = {
+            direction: releasedDirection,
+            time: performance.now(),
+          };
+        }
       }
     };
     const onVisibility = () => {
@@ -1773,7 +1799,9 @@ export function BackingCoachApp() {
 
       if (!blockedRef.current) {
         const targetSpeed =
-          directionRef.current * DEFAULT_CREEP_SPEED_MPS;
+          directionRef.current *
+          DEFAULT_CREEP_SPEED_MPS *
+          (fastDrivingRef.current ? FAST_SPEED_MULTIPLIER : 1);
         const rate =
           targetSpeed === 0 || Math.sign(targetSpeed) !== Math.sign(speedRef.current)
             ? 3.2
@@ -2051,6 +2079,9 @@ export function BackingCoachApp() {
       : null;
   const displayedState = displayedFrame?.state ?? rigState;
   const displayedWheel = displayedFrame?.steeringWheelDeg ?? wheelDeg;
+  const driveSpeedMps =
+    DEFAULT_CREEP_SPEED_MPS *
+    (fastDriving ? FAST_SPEED_MULTIPLIER : 1);
   const recoveryControlIndex = recoveryPlan
     ? Math.max(
         0,
@@ -2101,6 +2132,7 @@ export function BackingCoachApp() {
       steeringWheelDeg: displayedWheel,
       direction,
       lastDirection,
+      driveSpeedMps,
       ghostOn,
       predictionOn: predictionOn && !replaying,
       ghost: ghostPath,
@@ -2116,6 +2148,7 @@ export function BackingCoachApp() {
     direction,
     displayedState,
     displayedWheel,
+    driveSpeedMps,
     ghostOn,
     ghostPath,
     incident?.obstacleId,
@@ -2165,13 +2198,6 @@ export function BackingCoachApp() {
     const radius = Math.hypot(x, y);
     if (radius < rect.width * 0.19) return;
     const angle = Math.atan2(y, x);
-    const position: GripPosition =
-      event.clientY > rect.top + rect.height * 0.62
-        ? "bottom"
-        : event.clientY < rect.top + rect.height * 0.38
-          ? "top"
-          : "side";
-    setLastGrip(position);
     dragRef.current = {
       lastAngle: angle,
       pointerId: event.pointerId,
@@ -2482,17 +2508,88 @@ export function BackingCoachApp() {
       ? 0
       : backingGuideSampleIndex /
         (activeBackingGuide.backingStates.length - 1);
+  let setupGuideSampleIndex = 0;
+  if (!hasReversed && ghostPath.setupStates.length > 0) {
+    let closestSetupCost = Number.POSITIVE_INFINITY;
+    for (
+      let index = 0;
+      index < ghostPath.setupStates.length;
+      index += 1
+    ) {
+      const sample = ghostPath.setupStates[index];
+      const positionError = Math.hypot(
+        sample.truckRearAxle.x - displayedState.truckRearAxle.x,
+        sample.truckRearAxle.y - displayedState.truckRearAxle.y,
+      );
+      const truckHeadingError = Math.abs(
+        normalizeAngle(
+          sample.truckHeadingRad - displayedState.truckHeadingRad,
+        ),
+      );
+      const trailerHeadingError = Math.abs(
+        normalizeAngle(
+          sample.trailerHeadingRad - displayedState.trailerHeadingRad,
+        ),
+      );
+      const cost =
+        positionError +
+        truckHeadingError * 0.8 +
+        trailerHeadingError * 0.65;
+      if (cost < closestSetupCost) {
+        closestSetupCost = cost;
+        setupGuideSampleIndex = index;
+      }
+    }
+  }
   const liveBackingSteeringTarget = getBackingCoachSteeringTarget(
     displayedState,
     scenario.sideSign,
     backingElapsedSecondsRef.current,
     backingInitialArticulationRef.current,
     rigConfig,
+    -driveSpeedMps,
   );
   const backingGuideWheelDeg =
     hasReversed && !recoveryActive
       ? liveBackingSteeringTarget.steeringWheelDeg
       : 0;
+  const setupGuideWheelDeg =
+    ghostPath.setupSteeringWheelDeg[
+      Math.min(
+        setupGuideSampleIndex,
+        ghostPath.setupSteeringWheelDeg.length - 1,
+      )
+    ] ?? 0;
+  const guideWheelTargetDeg = recoveryActive
+    ? (recoveryControl?.steeringWheelDeg ?? 0)
+    : hasReversed
+      ? backingGuideWheelDeg
+      : setupGuideWheelDeg;
+  const guideWheelMarkerVisible =
+    !replaying &&
+    !attemptCompleted &&
+    !tutorialActive &&
+    (mode === "guided" || recoveryActive);
+  const guideTargetProgress = clamp(
+    Math.abs(guideWheelTargetDeg) / steeringWheelLimit,
+    0,
+    1,
+  );
+  const guideTargetDirection = guideWheelTargetDeg < 0 ? 1 : -1;
+  const guideTargetAngle =
+    -Math.PI / 2 +
+    guideTargetDirection * Math.PI * 3 * guideTargetProgress;
+  const guideTargetRadius =
+    0.356 + (0.466 - 0.356) * guideTargetProgress;
+  const guideMarkerStyle = {
+    left: `${50 + Math.cos(guideTargetAngle) * guideTargetRadius * 100}%`,
+    top: `${50 + Math.sin(guideTargetAngle) * guideTargetRadius * 100}%`,
+  };
+  const guideTargetTurns = Math.abs(guideWheelTargetDeg / 360);
+  const guideTargetLabel =
+    guideTargetTurns < 0.06
+      ? "centred"
+      : `${guideTargetTurns.toFixed(2)}× ${guideWheelTargetDeg > 0 ? "left" : "right"}`;
   const placementError = computeTrailerPlacementError(
     displayedState,
     scenario.targetPose,
@@ -2747,13 +2844,6 @@ export function BackingCoachApp() {
                   <p className="eyebrow">Direct steering</p>
                   <h2>Grab the wheel</h2>
                 </div>
-                <button
-                  className="text-button small"
-                  type="button"
-                  onClick={() => setWheel(0)}
-                >
-                  Centre
-                </button>
               </div>
               <div
                 className="steering-wheel-hitbox"
@@ -2763,7 +2853,9 @@ export function BackingCoachApp() {
                 aria-valuemin={steeringWheelMinimum}
                 aria-valuemax={steeringWheelLimit}
                 aria-valuenow={Math.round(wheelDeg)}
-                aria-valuetext={`${wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"}, ${steeringWheelTurns.toFixed(1)} of ${steeringWheelLimitTurns.toFixed(1)} turns`}
+                aria-valuetext={`${wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"}, ${steeringWheelTurns.toFixed(1)} of ${steeringWheelLimitTurns.toFixed(1)} turns${guideWheelMarkerVisible ? `; guide target ${guideTargetLabel}` : ""}`}
+                data-guide-visible={guideWheelMarkerVisible}
+                data-guide-target-deg={Math.round(guideWheelTargetDeg)}
                 onPointerDown={onWheelPointerDown}
                 onPointerMove={onWheelPointerMove}
                 onPointerUp={releaseWheel}
@@ -2802,6 +2894,13 @@ export function BackingCoachApp() {
                   }
                   aria-hidden="true"
                 />
+                {guideWheelMarkerVisible ? (
+                  <span
+                    className="wheel-guide-marker"
+                    style={guideMarkerStyle}
+                    aria-hidden="true"
+                  />
+                ) : null}
                 <div
                   className="steering-wheel"
                   style={{ transform: `rotate(${-wheelDeg}deg)` }}
@@ -2820,12 +2919,21 @@ export function BackingCoachApp() {
                   {steeringWheelTurns.toFixed(1)}×
                 </span>
               </div>
-              <p className="grip-readout">
-                {lastGrip
-                  ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip · keep holding`
-                  : "Grab once · circle to turn"}
-                <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {steeringWheelTurns.toFixed(1)} / {steeringWheelLimitTurns.toFixed(1)} turns</span>
-              </p>
+              <button
+                className="wheel-centre-button"
+                type="button"
+                onClick={() => setWheel(0)}
+                aria-label="Centre steering wheel"
+                title="Centre steering wheel"
+              >
+                C
+              </button>
+              {guideWheelMarkerVisible ? (
+                <p className="wheel-guide-readout">
+                  <i aria-hidden="true" />
+                  Guide wheel <strong>{guideTargetLabel}</strong>
+                </p>
+              ) : null}
             </section>
             <div className="canvas-legend" aria-hidden="true">
               <span><i className="legend-line ghost" /> Coach path · trailer rear</span>
@@ -2878,8 +2986,8 @@ export function BackingCoachApp() {
 
           <div className="simulator-footer">
             <p>
-              Hold <kbd>↑</kbd> to pull forward · Hold <kbd>↓</kbd> to reverse ·
-              <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
+              Hold <kbd>↑</kbd>/<kbd>↓</kbd> to creep · Double-tap and hold for
+              fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
             </p>
             <button
               className="text-button"
@@ -2947,7 +3055,7 @@ export function BackingCoachApp() {
             <div className="telemetry-card">
               <p>Motion</p>
               <strong>{direction === 1 ? "↑" : direction === -1 ? "↓" : "—"}</strong>
-              <span>{direction === 1 ? "forward · W" : direction === -1 ? "reverse · S" : "stopped"}</span>
+              <span>{direction === 1 ? `forward · ${fastDriving ? "fast" : "creep"}` : direction === -1 ? `reverse · ${fastDriving ? "fast" : "creep"}` : "stopped"}</span>
             </div>
           </section>
 
