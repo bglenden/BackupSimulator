@@ -80,6 +80,7 @@ interface Scenario {
 
 interface GhostPath {
   setup: Point[];
+  setupTruck: Point[];
   setupStates: readonly RigState[];
   setupSteeringWheelDeg: readonly number[];
   backing: Point[];
@@ -508,6 +509,9 @@ function makeGhostPath(
 
   return {
     setup: replannedFrom ? [] : [...canonical.setupRearPath],
+    setupTruck: replannedFrom
+      ? []
+      : [...canonical.setupTruckRearAxlePath],
     setupStates: canonical.setupStates,
     setupSteeringWheelDeg: canonical.setupSteeringWheelDeg,
     backing: [
@@ -588,6 +592,7 @@ interface DrawOptions {
   steeringWheelDeg: number;
   direction: -1 | 0 | 1;
   lastDirection: -1 | 1;
+  hasReversed: boolean;
   driveSpeedMps: number;
   ghostOn: boolean;
   predictionOn: boolean;
@@ -857,6 +862,14 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
 
   if (options.ghostOn && !options.scenario.tutorial) {
     polyline(options.ghost.setup, "rgba(39,112,122,.52)", 4, [10, 8]);
+    if (!options.hasReversed) {
+      polyline(
+        options.ghost.setupTruck,
+        "rgba(67,94,123,.88)",
+        4,
+        [4, 6],
+      );
+    }
     if (options.replannedGhost) {
       polyline(
         options.replannedGhost.backing,
@@ -2132,6 +2145,7 @@ export function BackingCoachApp() {
       steeringWheelDeg: displayedWheel,
       direction,
       lastDirection,
+      hasReversed,
       driveSpeedMps,
       ghostOn,
       predictionOn: predictionOn && !replaying,
@@ -2151,6 +2165,7 @@ export function BackingCoachApp() {
     driveSpeedMps,
     ghostOn,
     ghostPath,
+    hasReversed,
     incident?.obstacleId,
     lastDirection,
     predictionOn,
@@ -2646,13 +2661,12 @@ export function BackingCoachApp() {
       if (setupReached) {
         return "Setup looks good. Stop where the dashed scoop becomes the solid back-in path, then hold ↓.";
       }
-      const setupProgress =
-        displayedState.truckRearAxle.x -
-        scenario.startState.truckRearAxle.x;
-      if (setupProgress < 14.7) {
+      if (Math.abs(setupGuideWheelDeg) < 20) {
         return "Go slowly past the entrance with the wheel centred. The dashed line follows the trailer rear.";
       }
-      if (setupProgress < 19.6) {
+      if (
+        Math.sign(setupGuideWheelDeg) === -scenario.sideSign
+      ) {
         return `Begin the scoop with a modest turn away from the ${scenario.side} side campsite.`;
       }
       return `Steer gently back toward the ${scenario.side} side campsite so the truck is nearly straight and the trailer favors the entrance.`;
@@ -2833,7 +2847,7 @@ export function BackingCoachApp() {
               ref={canvasRef}
               className="world-canvas"
               role="img"
-              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. The coaching guide starts with a shallow forward scoop; all paths track the trailer rear center. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
+              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. The setup truck trace shows the forward scoop; backing and prediction paths track the trailer rear center. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
             />
             <section
               className={`driving-wheel-overlay wheel-overlay-${side === "driver" ? "right" : "left"}`}
@@ -2936,9 +2950,14 @@ export function BackingCoachApp() {
               ) : null}
             </section>
             <div className="canvas-legend" aria-hidden="true">
-              <span><i className="legend-line ghost" /> Coach path · trailer rear</span>
+              {!hasReversed ? (
+                <span><i className="legend-line setup-truck" /> Setup truck</span>
+              ) : null}
+              <span><i className="legend-line ghost" /> Coach rear</span>
               <span><i className="legend-line prediction" /> Rear prediction</span>
-              <span><i className="legend-line actual" /> Your rear path</span>
+              {hasReversed ? (
+                <span><i className="legend-line actual" /> Your rear path</span>
+              ) : null}
             </div>
             {readyToFinish && !replaying && !attemptCompleted ? (
               <button

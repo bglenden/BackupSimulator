@@ -125,6 +125,16 @@ test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
   assert.ok(guide.setupRearPath.length > 100);
   assert.ok(guide.backingRearPath.length > 100);
   assert.equal(
+    guide.setupTruckRearAxlePath.length,
+    guide.setupStates.length,
+  );
+  assert.ok(
+    Math.max(...guide.setupTruckRearAxlePath.map((point) => point.y)) -
+      Math.min(...guide.setupTruckRearAxlePath.map((point) => point.y)) >
+      1.5,
+    "the forward guide should expose the truck scoop that the trailer-rear trace visually understates",
+  );
+  assert.equal(
     guide.setupSteeringWheelDeg.length,
     guide.setupStates.length,
   );

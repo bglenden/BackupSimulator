@@ -78,11 +78,10 @@ test("the simulator and every primary control fit in the viewport", async ({
   );
   await expect(page.getByRole("img")).toHaveAttribute(
     "aria-label",
-    /shallow forward scoop; all paths track the trailer rear center/,
+    /setup truck trace shows the forward scoop; backing and prediction paths track the trailer rear center/,
   );
-  await expect(page.locator(".canvas-legend")).toContainText(
-    "Coach path · trailer rear",
-  );
+  await expect(page.locator(".canvas-legend")).toContainText("Setup truck");
+  await expect(page.locator(".canvas-legend")).toContainText("Coach rear");
 });
 
 test("a real drive cycle moves, steers, and stops on key release", async ({

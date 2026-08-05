@@ -145,6 +145,8 @@ export interface TrajectoryMetrics {
 export interface CampsiteCoachingGuide {
   /** Kinematically simulated rear-center trace for the forward scoop. */
   readonly setupRearPath: readonly Point[];
+  /** Truck rear-axle trace that makes the forward scoop visually explicit. */
+  readonly setupTruckRearAxlePath: readonly Point[];
   readonly setupStates: readonly RigState[];
   readonly setupSteeringWheelDeg: readonly number[];
   /** Kinematically simulated rear-center trace for the reverse maneuver. */
@@ -476,6 +478,9 @@ export function buildCampsiteCoachingGuide(
 
   return {
     setupRearPath,
+    setupTruckRearAxlePath: setupStates.map((sample) => ({
+      ...sample.truckRearAxle,
+    })),
     setupStates,
     setupSteeringWheelDeg,
     backingRearPath: backing.rearPath,
