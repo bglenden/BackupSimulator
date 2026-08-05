@@ -1575,8 +1575,10 @@ export function BackingCoachApp() {
         stopMotion();
         return;
       }
-      const forward = keysRef.current.has("KeyW");
-      const reverse = keysRef.current.has("KeyS");
+      const forward =
+        keysRef.current.has("ArrowUp") || keysRef.current.has("KeyW");
+      const reverse =
+        keysRef.current.has("ArrowDown") || keysRef.current.has("KeyS");
       const next: -1 | 0 | 1 =
         forward === reverse ? 0 : forward ? 1 : -1;
       directionRef.current = next;
@@ -1596,14 +1598,24 @@ export function BackingCoachApp() {
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTyping(event.target)) return;
-      if (event.code === "KeyW" || event.code === "KeyS") {
+      if (
+        event.code === "ArrowUp" ||
+        event.code === "ArrowDown" ||
+        event.code === "KeyW" ||
+        event.code === "KeyS"
+      ) {
         event.preventDefault();
         keysRef.current.add(event.code);
         updateDirectionFromKeys();
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === "KeyW" || event.code === "KeyS") {
+      if (
+        event.code === "ArrowUp" ||
+        event.code === "ArrowDown" ||
+        event.code === "KeyW" ||
+        event.code === "KeyS"
+      ) {
         event.preventDefault();
         keysRef.current.delete(event.code);
         updateDirectionFromKeys();
@@ -1995,7 +2007,7 @@ export function BackingCoachApp() {
           ...rigStateRef.current.truckRearAxle,
         };
         setAnnouncement(
-          "Good grip. Center the wheel, then hold S to back straight.",
+          "Good grip. Center the wheel, then hold ↓ to back straight.",
         );
       }
     },
@@ -2288,8 +2300,8 @@ export function BackingCoachApp() {
     if (tutorialActive) {
       return [
         "Grab the wheel at the bottom or top and rotate it. Release to re-grip.",
-        "Center the wheel, then hold S. Releasing S stops the rig.",
-        "Grip the bottom, turn the wheel, and hold S to create trailer angle.",
+        "Center the wheel, then hold ↓. Releasing ↓ stops the rig.",
+        "Grip the bottom, turn the wheel, and hold ↓ to create trailer angle.",
         "Re-grip at the top and chase the trailer until the hitch angle returns near zero.",
       ][tutorialStep] ?? "Tutorial complete.";
     }
@@ -2304,13 +2316,13 @@ export function BackingCoachApp() {
         wheelTurns < 0.06
           ? "centre the wheel"
           : `turn the wheel ${recoveryControl.steeringWheelDeg > 0 ? "left" : "right"} to ${wheelTurns.toFixed(1)} turns`;
-      return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then hold ${recoveryControl.gear === "forward" ? "W" : "S"}. Release when the next step appears.`;
+      return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then hold ${recoveryControl.gear === "forward" ? "↑" : "↓"}. Release when the next step appears.`;
     }
     if (!hasReversed) {
       if (setupReached) {
-        return "Setup looks good. Release W, centre the wheel, then hold S to begin the back-in.";
+        return "Setup looks good. Release ↑, centre the wheel, then hold ↓ to begin the back-in.";
       }
-      return "Hold W and stop with the rear axle in the amber setup marker. Keep the wheel centred.";
+      return "Hold ↑ and stop with the rear axle in the amber setup marker. Keep the wheel centred.";
     }
     if (hitchAngleDeg < 12) {
       return `Grip the bottom and move your hand toward the ${scenario.side === "driver" ? "upper" : "lower"} campsite.`;
@@ -2471,6 +2483,72 @@ export function BackingCoachApp() {
               role="img"
               aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
             />
+            <section
+              className={`driving-wheel-overlay wheel-overlay-${side === "driver" ? "right" : "left"}`}
+              aria-label="Steering control"
+            >
+              <div className="card-heading-row">
+                <div>
+                  <p className="eyebrow">Direct steering</p>
+                  <h2>Grab the wheel</h2>
+                </div>
+                <button
+                  className="text-button small"
+                  type="button"
+                  onClick={() => setWheel(0)}
+                >
+                  Centre
+                </button>
+              </div>
+              <div
+                className="steering-wheel-hitbox"
+                role="slider"
+                tabIndex={0}
+                aria-label="Steering wheel"
+                aria-valuemin={steeringWheelMinimum}
+                aria-valuemax={steeringWheelLimit}
+                aria-valuenow={Math.round(wheelDeg)}
+                onPointerDown={onWheelPointerDown}
+                onPointerMove={onWheelPointerMove}
+                onPointerUp={releaseWheel}
+                onPointerCancel={releaseWheel}
+                onLostPointerCapture={() => {
+                  dragRef.current = null;
+                  setRegripHint(false);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    setWheel(wheelDegRef.current + 12);
+                  } else if (event.key === "ArrowRight") {
+                    event.preventDefault();
+                    setWheel(wheelDegRef.current - 12);
+                  } else if (event.key === "Home") {
+                    event.preventDefault();
+                    setWheel(0);
+                  }
+                }}
+              >
+                <div
+                  className="steering-wheel"
+                  style={{ transform: `rotate(${-wheelDeg}deg)` }}
+                >
+                  <span className="wheel-hub" />
+                  <span className="wheel-spoke spoke-one" />
+                  <span className="wheel-spoke spoke-two" />
+                  <span className="wheel-spoke spoke-three" />
+                  <span className="wheel-top-mark" />
+                </div>
+              </div>
+              <p className={`grip-readout${regripHint ? " attention" : ""}`}>
+                {regripHint
+                  ? "Release and re-grip"
+                  : lastGrip
+                    ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip`
+                    : "Grab at the top or bottom"}
+                <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {Math.abs(wheelDeg / 360).toFixed(1)} turns</span>
+              </p>
+            </section>
             <div className="canvas-legend" aria-hidden="true">
               <span><i className="legend-line ghost" /> Ideal path</span>
               <span><i className="legend-line prediction" /> Live prediction</span>
@@ -2522,8 +2600,8 @@ export function BackingCoachApp() {
 
           <div className="simulator-footer">
             <p>
-              Hold <kbd>W</kbd> to pull forward · Hold <kbd>S</kbd> to reverse ·
-              Release to stop
+              Hold <kbd>↑</kbd> to pull forward · Hold <kbd>↓</kbd> to reverse ·
+              <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
             </p>
             <button
               className="text-button"
@@ -2572,70 +2650,6 @@ export function BackingCoachApp() {
         </div>
 
         <aside className="control-rail" aria-label="Driving controls">
-          <section className="control-card wheel-card">
-            <div className="card-heading-row">
-              <div>
-                <p className="eyebrow">Direct steering</p>
-                <h2>Grab the wheel</h2>
-              </div>
-              <button
-                className="text-button small"
-                type="button"
-                onClick={() => setWheel(0)}
-              >
-                Centre
-              </button>
-            </div>
-            <div
-              className="steering-wheel-hitbox"
-              role="slider"
-              tabIndex={0}
-              aria-label="Steering wheel"
-              aria-valuemin={steeringWheelMinimum}
-              aria-valuemax={steeringWheelLimit}
-              aria-valuenow={Math.round(wheelDeg)}
-              onPointerDown={onWheelPointerDown}
-              onPointerMove={onWheelPointerMove}
-              onPointerUp={releaseWheel}
-              onPointerCancel={releaseWheel}
-              onLostPointerCapture={() => {
-                dragRef.current = null;
-                setRegripHint(false);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowLeft") {
-                  event.preventDefault();
-                  setWheel(wheelDegRef.current + 12);
-                } else if (event.key === "ArrowRight") {
-                  event.preventDefault();
-                  setWheel(wheelDegRef.current - 12);
-                } else if (event.key === "Home") {
-                  event.preventDefault();
-                  setWheel(0);
-                }
-              }}
-            >
-              <div
-                className="steering-wheel"
-                style={{ transform: `rotate(${-wheelDeg}deg)` }}
-              >
-                <span className="wheel-hub" />
-                <span className="wheel-spoke spoke-one" />
-                <span className="wheel-spoke spoke-two" />
-                <span className="wheel-spoke spoke-three" />
-                <span className="wheel-top-mark" />
-              </div>
-            </div>
-            <p className={`grip-readout${regripHint ? " attention" : ""}`}>
-              {regripHint
-                ? "Release and re-grip"
-                : lastGrip
-                  ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip`
-                  : "Grab at the top or bottom"}
-              <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {Math.abs(wheelDeg / 360).toFixed(1)} turns</span>
-            </p>
-          </section>
-
           <section className="telemetry-grid" aria-label="Live telemetry">
             <div className="telemetry-card">
               <p>Road wheels</p>
@@ -2654,8 +2668,8 @@ export function BackingCoachApp() {
             </div>
             <div className="telemetry-card">
               <p>Motion</p>
-              <strong>{direction === 1 ? "W" : direction === -1 ? "S" : "—"}</strong>
-              <span>{direction === 1 ? "forward" : direction === -1 ? "reverse" : "stopped"}</span>
+              <strong>{direction === 1 ? "↑" : direction === -1 ? "↓" : "—"}</strong>
+              <span>{direction === 1 ? "forward · W" : direction === -1 ? "reverse · S" : "stopped"}</span>
             </div>
           </section>
 

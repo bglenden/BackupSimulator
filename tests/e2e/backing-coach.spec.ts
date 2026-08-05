@@ -22,7 +22,7 @@ test("the simulator and every primary control fit in the viewport", async ({
       ".simulator-card",
       ".canvas-wrap",
       ".control-rail",
-      ".wheel-card",
+      ".driving-wheel-overlay",
       ".telemetry-grid",
       ".aid-card",
       ".recovery-actions",
@@ -70,6 +70,12 @@ test("the simulator and every primary control fit in the viewport", async ({
     );
   }
   expect(layout.boxes[".canvas-wrap"]!.height).toBeGreaterThanOrEqual(230);
+  expect(layout.boxes[".driving-wheel-overlay"]!.left).toBeGreaterThanOrEqual(
+    layout.boxes[".canvas-wrap"]!.left,
+  );
+  expect(layout.boxes[".driving-wheel-overlay"]!.right).toBeLessThanOrEqual(
+    layout.boxes[".canvas-wrap"]!.right,
+  );
 });
 
 test("a real drive cycle moves, steers, and stops on key release", async ({
@@ -87,10 +93,10 @@ test("a real drive cycle moves, steers, and stops on key release", async ({
     .locator("strong");
   await expect(motion).toContainText("stopped");
 
-  await page.keyboard.down("w");
+  await page.keyboard.down("ArrowUp");
   await expect(motion).toContainText("forward");
   await page.waitForTimeout(1_100);
-  await page.keyboard.up("w");
+  await page.keyboard.up("ArrowUp");
   await expect(motion).toContainText("stopped");
   await expect(attemptStatus).not.toContainText("0:00");
 
@@ -103,12 +109,40 @@ test("a real drive cycle moves, steers, and stops on key release", async ({
   await page.mouse.move(box.x + 8, box.y + box.height / 2, { steps: 8 });
   await page.mouse.up();
 
-  await page.keyboard.down("s");
+  await page.keyboard.down("ArrowDown");
   await expect(motion).toContainText("reverse");
   await page.waitForTimeout(1_500);
-  await page.keyboard.up("s");
+  await page.keyboard.up("ArrowDown");
   await expect(motion).toContainText("stopped");
   await expect(hitchAngle).not.toHaveText("0.0°");
+});
+
+test("the steering control stays opposite the selected campsite", async ({
+  page,
+}) => {
+  const overlay = page.getByRole("region", { name: "Steering control" });
+  await expect(overlay).toHaveClass(/wheel-overlay-right/);
+
+  await page.getByRole("button", { name: "Driver side" }).click();
+  await expect(page.getByRole("button", { name: "Passenger side" })).toBeVisible();
+  await expect(overlay).toHaveClass(/wheel-overlay-left/);
+});
+
+test("W and S remain forward and reverse aliases", async ({ page }) => {
+  const motion = page
+    .getByRole("region", { name: "Live telemetry" })
+    .locator(".telemetry-card")
+    .filter({ hasText: "Motion" });
+
+  await page.keyboard.down("w");
+  await expect(motion).toContainText("forward");
+  await page.keyboard.up("w");
+  await expect(motion).toContainText("stopped");
+
+  await page.keyboard.down("s");
+  await expect(motion).toContainText("reverse");
+  await page.keyboard.up("s");
+  await expect(motion).toContainText("stopped");
 });
 
 test("the steering wheel supports direct mouse input and keyboard centering", async ({

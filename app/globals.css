@@ -610,10 +610,6 @@ kbd {
   letter-spacing: -0.02em;
 }
 
-.wheel-card {
-  padding-bottom: 11px;
-}
-
 .steering-wheel-hitbox {
   width: min(224px, 92%);
   aspect-ratio: 1;
@@ -716,6 +712,56 @@ kbd {
 .grip-readout.attention {
   background: #f7e3bd;
   color: #7a4a0c;
+}
+
+.driving-wheel-overlay {
+  width: 172px;
+  padding: 8px;
+  position: absolute;
+  z-index: 4;
+  top: 55%;
+  transform: translateY(-50%);
+  border: 1px solid rgba(94, 87, 73, 0.2);
+  border-radius: 17px;
+  background: rgba(255, 253, 247, 0.92);
+  box-shadow: 0 16px 40px rgba(34, 43, 36, 0.18);
+  backdrop-filter: blur(9px);
+}
+
+.wheel-overlay-left {
+  left: 16px;
+}
+
+.wheel-overlay-right {
+  right: 16px;
+}
+
+.driving-wheel-overlay .card-heading-row {
+  min-height: 28px;
+}
+
+.driving-wheel-overlay .card-heading-row h2 {
+  margin-top: 1px;
+  font-size: 12px;
+}
+
+.driving-wheel-overlay .steering-wheel-hitbox {
+  width: 128px;
+  margin-top: 0;
+}
+
+.driving-wheel-overlay .steering-wheel {
+  border-width: 10px;
+}
+
+.driving-wheel-overlay .grip-readout {
+  min-height: 25px;
+  padding: 4px 6px;
+  font-size: 8px;
+}
+
+.driving-wheel-overlay .grip-readout span {
+  font-size: 7px;
 }
 
 .telemetry-grid {
@@ -1188,38 +1234,13 @@ kbd {
     gap: 6px;
   }
 
-  .wheel-card {
-    padding: 8px;
-  }
-
-  .wheel-card .card-heading-row,
   .aid-card .card-heading-row {
     min-height: 28px;
   }
 
-  .wheel-card .card-heading-row h2,
   .aid-card .card-heading-row h2 {
     margin-top: 1px;
     font-size: 12px;
-  }
-
-  .steering-wheel-hitbox {
-    width: min(130px, 88%);
-    margin-top: 0;
-  }
-
-  .steering-wheel {
-    border-width: 10px;
-  }
-
-  .grip-readout {
-    min-height: 25px;
-    padding: 4px 6px;
-    font-size: 8px;
-  }
-
-  .grip-readout span {
-    font-size: 7px;
   }
 
   .telemetry-grid {
@@ -1263,7 +1284,7 @@ kbd {
   .workspace {
     height: calc(100svh - 162px);
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) 210px;
+    grid-template-rows: minmax(0, 1fr) 186px;
     gap: 9px;
   }
 
@@ -1274,24 +1295,10 @@ kbd {
   .control-rail {
     display: grid;
     overflow: hidden;
-    grid-template-columns: 1.1fr 0.95fr 1fr;
+    grid-template-columns: 0.95fr 1.05fr;
     grid-template-rows: minmax(0, 1fr) 38px;
     align-items: stretch;
     gap: 6px;
-  }
-
-  .wheel-card {
-    grid-row: 1 / -1;
-    padding: 8px;
-  }
-
-  .wheel-card .card-heading-row {
-    min-height: 28px;
-  }
-
-  .wheel-card .card-heading-row h2 {
-    margin-top: 1px;
-    font-size: 12px;
   }
 
   .steering-wheel-hitbox {
@@ -1315,7 +1322,7 @@ kbd {
 
   .telemetry-grid {
     min-height: 0;
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 1;
     gap: 5px;
   }
@@ -1334,7 +1341,7 @@ kbd {
   .aid-card {
     min-height: 0;
     padding: 8px;
-    grid-column: 3;
+    grid-column: 2;
     grid-row: 1 / -1;
   }
 
@@ -1356,7 +1363,7 @@ kbd {
   }
 
   .recovery-actions {
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 2;
     gap: 5px;
   }
@@ -1454,6 +1461,31 @@ kbd {
 
   .setup-ribbon {
     border-radius: 13px;
+  }
+
+  .driving-wheel-overlay {
+    width: 144px;
+    padding: 7px;
+  }
+
+  .wheel-overlay-left {
+    left: 8px;
+  }
+
+  .wheel-overlay-right {
+    right: 8px;
+  }
+
+  .driving-wheel-overlay .steering-wheel-hitbox {
+    width: 104px;
+  }
+
+  .driving-wheel-overlay .grip-readout {
+    justify-content: center;
+  }
+
+  .driving-wheel-overlay .grip-readout > span {
+    display: none;
   }
 
   .segmented-control button {
