@@ -1308,6 +1308,7 @@ export function BackingCoachApp() {
   const [visualTick, setVisualTick] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const wheelSpiralRef = useRef<HTMLCanvasElement>(null);
   const wheelDegRef = useRef(0);
   const rigStateRef = useRef(rigState);
   const directionRef = useRef<-1 | 0 | 1>(0);
@@ -1352,6 +1353,90 @@ export function BackingCoachApp() {
     () => makeRigConfig(useCustomRig, customRig),
     [customRig, useCustomRig],
   );
+  useEffect(() => {
+    const canvas = wheelSpiralRef.current;
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context) return;
+
+    const centre = canvas.width / 2;
+    const fullSpiralAngle = Math.PI * 3;
+    const innerRadius = canvas.width * 0.42;
+    const outerRadius = canvas.width * 0.47;
+    const maximumWheelDeg = maximumSteeringWheelAngleDeg(
+      rigConfig.steering,
+    );
+    const progress = clamp(
+      Math.abs(wheelDeg) / maximumWheelDeg,
+      0,
+      1,
+    );
+    const direction = wheelDeg < 0 ? 1 : -1;
+    const startAngle = -Math.PI / 2;
+    const pointAt = (fraction: number) => {
+      const angle =
+        startAngle + direction * fullSpiralAngle * fraction;
+      const radius =
+        innerRadius + (outerRadius - innerRadius) * fraction;
+      return {
+        x: centre + Math.cos(angle) * radius,
+        y: centre + Math.sin(angle) * radius,
+      };
+    };
+    const traceSpiral = (endFraction: number) => {
+      const steps = Math.max(2, Math.ceil(120 * endFraction));
+      context.beginPath();
+      for (let step = 0; step <= steps; step += 1) {
+        const point = pointAt((step / steps) * endFraction);
+        if (step === 0) context.moveTo(point.x, point.y);
+        else context.lineTo(point.x, point.y);
+      }
+    };
+
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.lineCap = "round";
+    context.lineJoin = "round";
+
+    traceSpiral(1);
+    context.lineWidth = 7;
+    context.strokeStyle = "rgba(39, 52, 45, 0.2)";
+    context.stroke();
+
+    const oneTurnPoint = pointAt(2 / 3);
+    context.beginPath();
+    context.arc(oneTurnPoint.x, oneTurnPoint.y, 5, 0, Math.PI * 2);
+    context.fillStyle =
+      progress >= 2 / 3
+        ? wheelDeg < 0
+          ? "#77b5bd"
+          : "#e6a04b"
+        : "#f8f4eb";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = "rgba(39, 52, 45, 0.72)";
+    context.stroke();
+
+    if (progress > 0.002) {
+      traceSpiral(progress);
+      context.lineWidth = 8;
+      context.strokeStyle = wheelDeg < 0 ? "#77b5bd" : "#e6a04b";
+      context.shadowColor =
+        wheelDeg < 0
+          ? "rgba(81, 156, 167, 0.48)"
+          : "rgba(226, 137, 39, 0.48)";
+      context.shadowBlur = 8;
+      context.stroke();
+      context.shadowBlur = 0;
+
+      const endPoint = pointAt(progress);
+      context.beginPath();
+      context.arc(endPoint.x, endPoint.y, 6, 0, Math.PI * 2);
+      context.fillStyle = wheelDeg < 0 ? "#4e919a" : "#cc7421";
+      context.fill();
+      context.lineWidth = 3;
+      context.strokeStyle = "#fffdf7";
+      context.stroke();
+    }
+  }, [rigConfig.steering, wheelDeg]);
   const rigName = useCustomRig
     ? customRig.name || "Custom rig"
     : "2017 F-150 + 2021 Expedition 2.0";
@@ -2309,10 +2394,6 @@ export function BackingCoachApp() {
   const steeringWheelMinimum = steeringWheelLimit * -1;
   const steeringWheelLimitTurns = steeringWheelLimit / 360;
   const steeringWheelTurns = Math.abs(wheelDeg / 360);
-  const steeringWheelProgress =
-    ((wheelDeg - steeringWheelMinimum) /
-      (steeringWheelLimit - steeringWheelMinimum)) *
-    100;
   const risk =
     hitchAngleDeg >= rigConfig.articulation.criticalAngleDeg
       ? "Critical"
@@ -2700,6 +2781,21 @@ export function BackingCoachApp() {
                   }
                 }}
               >
+                <canvas
+                  ref={wheelSpiralRef}
+                  className="wheel-wrap-spiral"
+                  width={160}
+                  height={160}
+                  data-turns={steeringWheelTurns.toFixed(1)}
+                  data-direction={
+                    wheelDeg > 0
+                      ? "left"
+                      : wheelDeg < 0
+                        ? "right"
+                        : "centred"
+                  }
+                  aria-hidden="true"
+                />
                 <div
                   className="steering-wheel"
                   style={{ transform: `rotate(${-wheelDeg}deg)` }}
@@ -2716,13 +2812,6 @@ export function BackingCoachApp() {
                 >
                   {wheelDeg > 0 ? "↺" : wheelDeg < 0 ? "↻" : "•"}{" "}
                   {steeringWheelTurns.toFixed(1)}×
-                </span>
-                <span className="wheel-turn-meter" aria-hidden="true">
-                  <i
-                    style={{
-                      left: `${steeringWheelProgress}%`,
-                    }}
-                  />
                 </span>
               </div>
               <p className="grip-readout">

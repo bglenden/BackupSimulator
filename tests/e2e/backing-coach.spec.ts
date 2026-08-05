@@ -203,6 +203,14 @@ test("one uninterrupted mouse drag reaches both multi-turn steering locks", asyn
     await expect(page.locator(".wheel-turn-counter")).toContainText(
       "1.5×",
     );
+    await expect(page.locator(".wheel-wrap-spiral")).toHaveAttribute(
+      "data-turns",
+      "1.5",
+    );
+    await expect(page.locator(".wheel-wrap-spiral")).toHaveAttribute(
+      "data-direction",
+      direction > 0 ? "left" : "right",
+    );
   }
 });
 
