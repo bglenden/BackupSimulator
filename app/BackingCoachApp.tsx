@@ -24,7 +24,6 @@ import {
   getRigBodyPolygons,
   getRigCollisions,
   getTrailerAxlePoint,
-  getTrailerBodyPolygon,
   getTrailerPose,
   inchesToMetres,
   localPointToWorld,
@@ -120,6 +119,7 @@ interface RigForm {
   trailerHitchToAxleIn: number;
   trailerLengthIn: number;
   trailerBodyFrontIn: number;
+  trailerBodyWidthIn: number;
   trailerWidthIn: number;
   steeringRatio: number;
   roadWheelLockDeg: number;
@@ -148,11 +148,12 @@ const DEFAULT_RIG_FORM: RigForm = {
   wheelbaseIn: 145,
   truckLengthIn: 231.9,
   rearOverhangIn: 49.1,
-  rearAxleToHitchIn: 52,
+  rearAxleToHitchIn: 60,
   truckWidthIn: 79.9,
   trailerHitchToAxleIn: 120,
   trailerLengthIn: 166,
   trailerBodyFrontIn: 90,
+  trailerBodyWidthIn: 66,
   trailerWidthIn: 89,
   steeringRatio: 17,
   roadWheelLockDeg: 32,
@@ -242,6 +243,12 @@ function sanitizeRigForm(value: Partial<RigForm> | null | undefined): RigForm {
       DEFAULT_RIG_FORM.trailerBodyFrontIn,
       12,
       Math.max(12, trailerHitchToAxleIn - 4),
+    ),
+    trailerBodyWidthIn: finiteNumber(
+      value?.trailerBodyWidthIn,
+      DEFAULT_RIG_FORM.trailerBodyWidthIn,
+      48,
+      96,
     ),
     trailerWidthIn: finiteNumber(
       value?.trailerWidthIn,
@@ -361,7 +368,12 @@ function makeRigConfig(useCustom: boolean, form: RigForm): RigConfig {
         Math.min(form.trailerBodyFrontIn, form.trailerHitchToAxleIn - 4),
       ),
       axleToBodyRearM: inchesToMetres(trailerRearIn),
-      bodyWidthM: inchesToMetres(form.trailerWidthIn),
+      bodyWidthM: inchesToMetres(
+        Math.min(form.trailerBodyWidthIn, form.trailerWidthIn),
+      ),
+      overallWidthM: inchesToMetres(form.trailerWidthIn),
+      wheelEnvelopeLengthM: inchesToMetres(38),
+      tongueRailWidthM: inchesToMetres(4),
     },
     steering: {
       steeringRatio: form.steeringRatio,
@@ -518,14 +530,16 @@ function trailerInsidePad(
   scenario: Scenario,
   config: RigConfig,
 ): boolean {
-  const polygon = getTrailerBodyPolygon(state, config);
+  const bodies = getRigBodyPolygons(state, config);
   const tolerance = 0.06;
-  return polygon.every(
-    (point) =>
-      point.x >= scenario.pad.x - tolerance &&
-      point.x <= scenario.pad.x + scenario.pad.width + tolerance &&
-      point.y >= scenario.pad.y - tolerance &&
-      point.y <= scenario.pad.y + scenario.pad.height + tolerance,
+  return [bodies.trailer, bodies.trailerWheels].every((polygon) =>
+    polygon.every(
+      (point) =>
+        point.x >= scenario.pad.x - tolerance &&
+        point.x <= scenario.pad.x + scenario.pad.width + tolerance &&
+        point.y >= scenario.pad.y - tolerance &&
+        point.y <= scenario.pad.y + scenario.pad.height + tolerance,
+    ),
   );
 }
 
@@ -677,9 +691,55 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     context.lineWidth = width;
     context.stroke();
   };
+  const localRectangle = (
+    pose: Pose,
+    centerX: number,
+    centerY: number,
+    length: number,
+    width: number,
+  ) =>
+    transformPolygon(
+      [
+        { x: centerX + length / 2, y: centerY + width / 2 },
+        { x: centerX - length / 2, y: centerY + width / 2 },
+        { x: centerX - length / 2, y: centerY - width / 2 },
+        { x: centerX + length / 2, y: centerY - width / 2 },
+      ],
+      pose,
+    );
+  const worldCircle = (
+    center: Point,
+    radiusM: number,
+    fill: string,
+    stroke?: string,
+    width = 1.5,
+  ) => {
+    const mapped = map(center);
+    context.beginPath();
+    context.arc(mapped.x, mapped.y, radiusM * scale, 0, Math.PI * 2);
+    context.fillStyle = fill;
+    context.fill();
+    if (stroke) {
+      context.strokeStyle = stroke;
+      context.lineWidth = width;
+      context.stroke();
+    }
+  };
 
   context.fillStyle = "#dde3d3";
   context.fillRect(0, 0, rect.width, rect.height);
+  context.strokeStyle = "rgba(69, 91, 67, .12)";
+  context.lineWidth = 1;
+  for (let y = 1; y < 28; y += 2.2) {
+    for (let x = 1 + (Math.floor(y) % 2) * 0.7; x < 38; x += 2.6) {
+      const blade = map({ x, y });
+      context.beginPath();
+      context.moveTo(blade.x - 2, blade.y + 2);
+      context.lineTo(blade.x, blade.y - 2);
+      context.lineTo(blade.x + 1.5, blade.y + 1);
+      context.stroke();
+    }
+  }
 
   const road: Rect = {
     x: WORLD.minX,
@@ -688,6 +748,30 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     height: options.scenario.roadWidthM,
   };
   worldRect(road, "#c9c4ba", "#a29d93");
+  const roadTop = map({
+    x: WORLD.minX,
+    y: options.scenario.roadCenterY + options.scenario.roadWidthM / 2,
+  });
+  const roadTopEnd = map({
+    x: WORLD.maxX,
+    y: options.scenario.roadCenterY + options.scenario.roadWidthM / 2,
+  });
+  const roadBottom = map({
+    x: WORLD.minX,
+    y: options.scenario.roadCenterY - options.scenario.roadWidthM / 2,
+  });
+  const roadBottomEnd = map({
+    x: WORLD.maxX,
+    y: options.scenario.roadCenterY - options.scenario.roadWidthM / 2,
+  });
+  context.strokeStyle = "rgba(79, 75, 67, .28)";
+  context.lineWidth = 4;
+  context.beginPath();
+  context.moveTo(roadTop.x, roadTop.y);
+  context.lineTo(roadTopEnd.x, roadTopEnd.y);
+  context.moveTo(roadBottom.x, roadBottom.y);
+  context.lineTo(roadBottomEnd.x, roadBottomEnd.y);
+  context.stroke();
   const centreLeft = map({ x: 0, y: options.scenario.roadCenterY });
   const centreRight = map({ x: 38, y: options.scenario.roadCenterY });
   context.beginPath();
@@ -719,6 +803,23 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     context.lineWidth = 1.2;
     context.stroke();
     context.setLineDash([]);
+    for (
+      let y = options.scenario.pad.y + 0.8;
+      y < options.scenario.pad.y + options.scenario.pad.height - 0.5;
+      y += 1.2
+    ) {
+      const left = map({ x: options.scenario.pad.x + 0.45, y });
+      const right = map({
+        x: options.scenario.pad.x + options.scenario.pad.width - 0.45,
+        y: y + 0.45,
+      });
+      context.beginPath();
+      context.moveTo(left.x, left.y);
+      context.lineTo(right.x, right.y);
+      context.strokeStyle = "rgba(122, 92, 54, .12)";
+      context.lineWidth = 1;
+      context.stroke();
+    }
   }
 
   for (const obstacle of options.scenario.obstacles) {
@@ -812,7 +913,34 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
       ],
       target,
     );
+    const targetWheels = transformPolygon(
+      [
+        {
+          x: trailer.wheelEnvelopeLengthM / 2,
+          y: trailer.overallWidthM / 2,
+        },
+        {
+          x: -trailer.wheelEnvelopeLengthM / 2,
+          y: trailer.overallWidthM / 2,
+        },
+        {
+          x: -trailer.wheelEnvelopeLengthM / 2,
+          y: -trailer.overallWidthM / 2,
+        },
+        {
+          x: trailer.wheelEnvelopeLengthM / 2,
+          y: -trailer.overallWidthM / 2,
+        },
+      ],
+      target,
+    );
     context.setLineDash([5, 5]);
+    polygon(
+      targetWheels,
+      "rgba(255,255,255,.06)",
+      "rgba(255,255,255,.55)",
+      1.5,
+    );
     polygon(
       targetPolygon,
       "rgba(255,255,255,.12)",
@@ -822,44 +950,215 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     context.setLineDash([]);
   }
 
-  const bodies = getRigBodyPolygons(options.state, options.config);
-  polygon(bodies.truck, "#34483d", "#17261f", 2);
-  polygon(bodies.trailer, "#d97a43", "#5e3427", 2);
-
   const truckPose: Pose = {
     position: options.state.truckRearAxle,
     headingRad: options.state.truckHeadingRad,
   };
-  const cabLineA = localPointToWorld(
-    {
-      x: options.config.truck.wheelbaseM * 0.58,
-      y: options.config.truck.bodyWidthM / 2,
-    },
-    truckPose,
-  );
-  const cabLineB = localPointToWorld(
-    {
-      x: options.config.truck.wheelbaseM * 0.58,
-      y: -options.config.truck.bodyWidthM / 2,
-    },
-    truckPose,
-  );
-  polyline([cabLineA, cabLineB], "rgba(238,239,221,.7)", 2);
-
   const trailerAxle = getTrailerAxlePoint(options.state, options.config);
   const trailerPose: Pose = {
     position: trailerAxle,
     headingRad: options.state.trailerHeadingRad,
   };
+
+  const bodies = getRigBodyPolygons(options.state, options.config);
+  const truck = options.config.truck;
+  const trailer = options.config.trailer;
+  const truckTireWidthM = 0.28;
+  const truckTireLengthM = 0.78;
+  for (const axleX of [0, truck.wheelbaseM]) {
+    for (const side of [-1, 1]) {
+      polygon(
+        localRectangle(
+          truckPose,
+          axleX,
+          side * (truck.bodyWidthM / 2 + truckTireWidthM * 0.24),
+          truckTireLengthM,
+          truckTireWidthM,
+        ),
+        "#171d19",
+        "#080b09",
+        1,
+      );
+    }
+  }
+
+  const trailerSideEnvelopeM = Math.max(
+    0.18,
+    (trailer.overallWidthM - trailer.bodyWidthM) / 2,
+  );
+  for (const side of [-1, 1]) {
+    const sideCenter =
+      side * (trailer.bodyWidthM / 2 + trailerSideEnvelopeM / 2);
+    polygon(
+      localRectangle(
+        trailerPose,
+        0,
+        sideCenter,
+        trailer.wheelEnvelopeLengthM,
+        trailerSideEnvelopeM,
+      ),
+      "#1b211d",
+      "#080b09",
+      1.25,
+    );
+    polygon(
+      localRectangle(
+        trailerPose,
+        0.04,
+        side * (trailer.bodyWidthM / 2 + trailerSideEnvelopeM * 0.18),
+        trailer.wheelEnvelopeLengthM + 0.16,
+        Math.max(0.1, trailerSideEnvelopeM * 0.46),
+      ),
+      "#495149",
+      "#202621",
+      1,
+    );
+  }
+
+  for (const rail of bodies.trailerTongue) {
+    polygon(rail, "#4a504b", "#171b18", 1.25);
+  }
+
+  polygon(bodies.trailer, "#d97a43", "#5e3427", 2.2);
+  const trailerBodyLength =
+    trailer.axleToBodyFrontM + trailer.axleToBodyRearM;
+  const trailerBodyCenter =
+    (trailer.axleToBodyFrontM - trailer.axleToBodyRearM) / 2;
+  polygon(
+    localRectangle(
+      trailerPose,
+      trailerBodyCenter,
+      0,
+      Math.max(0.3, trailerBodyLength - 0.3),
+      Math.max(0.3, trailer.bodyWidthM - 0.24),
+    ),
+    "#df8950",
+    "rgba(255, 228, 197, .55)",
+    1.2,
+  );
+  polygon(
+    localRectangle(
+      trailerPose,
+      0.45,
+      0,
+      1.25,
+      Math.min(0.92, trailer.bodyWidthM * 0.64),
+    ),
+    "#355d62",
+    "#1d3d41",
+    1.2,
+  );
+  for (const dividerX of [0.12, 0.45, 0.78]) {
+    const solarA = localPointToWorld(
+      { x: dividerX, y: Math.min(0.46, trailer.bodyWidthM * 0.32) },
+      trailerPose,
+    );
+    const solarB = localPointToWorld(
+      { x: dividerX, y: -Math.min(0.46, trailer.bodyWidthM * 0.32) },
+      trailerPose,
+    );
+    polyline([solarA, solarB], "rgba(210,235,230,.42)", 0.8);
+  }
+  worldCircle(
+    localPointToWorld({ x: -0.72, y: 0 }, trailerPose),
+    0.27,
+    "#f0d9ba",
+    "#78472f",
+    1.2,
+  );
+  for (const rackX of [
+    trailer.axleToBodyFrontM - 0.42,
+    -trailer.axleToBodyRearM + 0.48,
+  ]) {
+    polyline(
+      [
+        localPointToWorld(
+          { x: rackX, y: trailer.bodyWidthM / 2 - 0.1 },
+          trailerPose,
+        ),
+        localPointToWorld(
+          { x: rackX, y: -trailer.bodyWidthM / 2 + 0.1 },
+          trailerPose,
+        ),
+      ],
+      "rgba(83,50,37,.72)",
+      2,
+    );
+  }
+
+  polygon(bodies.truck, "#34483d", "#17261f", 2.2);
+  const truckFrontM = truck.rearAxleToFrontBumperM;
+  const truckRearM = truck.rearAxleToRearBumperM;
+  polygon(
+    localRectangle(
+      truckPose,
+      -0.08,
+      0,
+      Math.max(0.4, truckRearM + 0.88),
+      truck.bodyWidthM - 0.2,
+    ),
+    "#2c3c34",
+    "rgba(224,234,222,.3)",
+    1,
+  );
+  polygon(
+    localRectangle(
+      truckPose,
+      1.95,
+      0,
+      2.02,
+      truck.bodyWidthM - 0.22,
+    ),
+    "#496052",
+    "rgba(226,238,224,.38)",
+    1,
+  );
+  polygon(
+    localRectangle(
+      truckPose,
+      2.08,
+      0,
+      1.18,
+      truck.bodyWidthM - 0.48,
+    ),
+    "#243630",
+    "#15221d",
+    1,
+  );
+  polygon(
+    localRectangle(
+      truckPose,
+      (3.18 + truckFrontM - 0.18) / 2,
+      0,
+      Math.max(0.3, truckFrontM - 3.36),
+      truck.bodyWidthM - 0.28,
+    ),
+    "#2d4338",
+    "rgba(225,235,224,.28)",
+    1,
+  );
+  for (const side of [-1, 1]) {
+    const lamp = localPointToWorld(
+      {
+        x: truckFrontM - 0.1,
+        y: side * (truck.bodyWidthM * 0.31),
+      },
+      truckPose,
+    );
+    worldCircle(lamp, 0.07, "#f3e0a0", "#68705f", 0.8);
+  }
+
   const axleA = localPointToWorld(
-    { x: 0, y: options.config.trailer.bodyWidthM / 2 + 0.13 },
+    { x: 0, y: options.config.trailer.overallWidthM / 2 + 0.04 },
     trailerPose,
   );
   const axleB = localPointToWorld(
-    { x: 0, y: -options.config.trailer.bodyWidthM / 2 - 0.13 },
+    { x: 0, y: -options.config.trailer.overallWidthM / 2 - 0.04 },
     trailerPose,
   );
-  polyline([axleA, axleB], "#202621", 5);
+  polyline([axleA, axleB], "rgba(32,38,33,.72)", 2.25);
+  worldCircle(axleA, 0.1, "#d8c6a7", "#171d19", 1);
+  worldCircle(axleB, 0.1, "#d8c6a7", "#171d19", 1);
 
   const hitch = getHitchPoint(options.state, options.config);
   const hitchMapped = map(hitch);
@@ -1788,8 +2087,8 @@ export function BackingCoachApp() {
           minY: WORLD.minY,
           maxY: WORLD.maxY,
         },
-        maxMilliseconds: 350,
-        maxNodes: 20_000,
+        maxMilliseconds: 1_500,
+        maxNodes: 30_000,
         goalTruckHeadingRad: 0,
         allowUnsafeStartEscape: true,
       },
@@ -2037,7 +2336,10 @@ export function BackingCoachApp() {
   };
 
   return (
-    <main className="app-shell">
+    <main
+      className="app-shell"
+      data-ready={settingsLoaded && historyLoaded ? "true" : "false"}
+    >
       <header className="topbar">
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true">
@@ -2541,7 +2843,8 @@ export function BackingCoachApp() {
               ["trailerHitchToAxleIn", "Trailer hitch to axle", "in"],
               ["trailerLengthIn", "Trailer overall length", "in"],
               ["trailerBodyFrontIn", "Axle to body front", "in"],
-              ["trailerWidthIn", "Trailer width", "in"],
+              ["trailerBodyWidthIn", "Trailer body width", "in"],
+              ["trailerWidthIn", "Trailer overall width", "in"],
               ["steeringRatio", "Steering ratio", ":1"],
               ["roadWheelLockDeg", "Road-wheel lock", "°"],
             ].map(([key, label, unit]) => (

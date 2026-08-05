@@ -32,6 +32,7 @@ const {
   distanceBetweenPolygons,
   getArticulationAngleRad,
   getHitchPoint,
+  getJackknifeRisk,
   getMinimumRigClearanceM,
   getRigBodyPolygons,
   getRigCollisions,
@@ -42,6 +43,7 @@ const {
   pointInPolygon,
   polygonIntersectsCircle,
   polygonsIntersect,
+  rigSelfIntersects,
   simulateFutureTrajectory,
   steeringWheelDegToRoadWheelRad,
   worldPointToLocal,
@@ -143,15 +145,46 @@ test("world and local point transforms round-trip", () => {
   closeTo(error.headingRad, 0.2);
 });
 
-test("builds truck and trailer footprints in world coordinates", () => {
+test("builds truck, trailer body, and separate A-frame footprints", () => {
   const state = createRigState({ x: 10, y: 5 }, Math.PI / 2, Math.PI / 2);
   const polygons = getRigBodyPolygons(state);
   assert.equal(polygons.truck.length, 4);
-  assert.equal(polygons.trailer.length, 5);
+  assert.equal(polygons.trailer.length, 4);
+  assert.equal(polygons.trailerTongue.length, 2);
+  assert.ok(
+    polygons.trailerTongue.every((rail) => rail.length === 4),
+    "each tongue arm should be a narrow collision polygon",
+  );
   assert.ok(polygons.truck.every((point) => Number.isFinite(point.x + point.y)));
   assert.ok(polygons.trailer.every((point) => Number.isFinite(point.x + point.y)));
+  assert.ok(
+    polygons.trailerTongue
+      .flat()
+      .every((point) => Number.isFinite(point.x + point.y)),
+  );
   assert.ok(pointInPolygon(state.truckRearAxle, polygons.truck));
   assert.ok(pointInPolygon(getTrailerAxlePoint(state), polygons.trailer));
+});
+
+test("the real-rig default permits a realistic recovery angle before intervention", () => {
+  const fiftyFiveDegrees = createRigState(
+    { x: 0, y: 0 },
+    degreesToRadians(55),
+    0,
+  );
+  const seventyDegrees = createRigState(
+    { x: 0, y: 0 },
+    degreesToRadians(70),
+    0,
+  );
+
+  assert.equal(
+    rigSelfIntersects(fiftyFiveDegrees),
+    false,
+    "narrow A-frame arms should not create a filled triangular false contact",
+  );
+  assert.equal(getJackknifeRisk(fiftyFiveDegrees), "warning");
+  assert.equal(getJackknifeRisk(seventyDegrees), "critical");
 });
 
 test("detects polygon containment, edge touching, circles, and clearance", () => {

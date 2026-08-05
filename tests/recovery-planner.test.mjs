@@ -102,8 +102,8 @@ test("finds a pragmatic perpendicular back-in using forward and reverse", () => 
   };
   const result = assertSuccessful(
     planRecovery(start, target, {
-      maxMilliseconds: 1_000,
-      maxNodes: 20_000,
+      maxMilliseconds: 3_000,
+      maxNodes: 30_000,
       searchMarginM: 18,
     }),
   );

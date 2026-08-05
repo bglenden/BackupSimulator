@@ -55,7 +55,12 @@ export interface TrailerGeometry {
   readonly hitchToAxleM: number;
   readonly axleToBodyFrontM: number;
   readonly axleToBodyRearM: number;
+  /** Cabin/body width, excluding the wheels and walk-on fenders. */
   readonly bodyWidthM: number;
+  /** Maximum wheel/fender width. */
+  readonly overallWidthM: number;
+  readonly wheelEnvelopeLengthM: number;
+  readonly tongueRailWidthM: number;
 }
 
 export interface ArticulationLimits {
@@ -79,8 +84,11 @@ export interface DrivingInput {
 
 export interface RigBodyPolygons {
   readonly truck: readonly Point[];
-  /** Includes the trailer body and its triangular tongue up to the hitch. */
+  /** Main trailer cabin/body, excluding the A-frame and wheel envelope. */
   readonly trailer: readonly Point[];
+  readonly trailerWheels: readonly Point[];
+  /** The two narrow frame rails that form the A-frame trailer tongue. */
+  readonly trailerTongue: readonly (readonly Point[])[];
 }
 
 export interface PolygonObstacle {
@@ -137,8 +145,9 @@ export interface TrajectoryMetrics {
 /** Approximate factory geometry for the user's 2017 F-150 SuperCab, 145 in WB. */
 export const F150_2017_SUPERCAB_145: TruckGeometry = Object.freeze({
   wheelbaseM: 145 * INCHES_TO_METRES,
-  // Ball position varies with the receiver/ball mount and remains configurable.
-  rearAxleToHitchM: 52 * INCHES_TO_METRES,
+  // The receiver/coupler places the articulation point behind the 49.1 in
+  // body overhang. This remains configurable because ball mounts vary.
+  rearAxleToHitchM: 60 * INCHES_TO_METRES,
   rearAxleToFrontBumperM: (145 + 37.8) * INCHES_TO_METRES,
   rearAxleToRearBumperM: 49.1 * INCHES_TO_METRES,
   bodyWidthM: 79.9 * INCHES_TO_METRES,
@@ -151,7 +160,14 @@ export const EXPEDITION_2_2021: TrailerGeometry = Object.freeze({
   // starts behind the A-frame tongue; this estimate is intentionally editable.
   axleToBodyFrontM: 90 * INCHES_TO_METRES,
   axleToBodyRearM: 46 * INCHES_TO_METRES,
-  bodyWidthM: 89 * INCHES_TO_METRES,
+  // Published overall width includes the tires and walk-on fenders. Published
+  // interior width is 56 5/8 in; 66 in is a conservative plan-view cabin
+  // estimate while 89 in remains the full wheel/fender envelope.
+  bodyWidthM: 66 * INCHES_TO_METRES,
+  overallWidthM: 89 * INCHES_TO_METRES,
+  wheelEnvelopeLengthM: 38 * INCHES_TO_METRES,
+  // The Expedition uses a fabricated A-frame, not a filled triangular plate.
+  tongueRailWidthM: 4 * INCHES_TO_METRES,
 });
 
 export const DEFAULT_STEERING_GEOMETRY: SteeringGeometry = Object.freeze({
@@ -164,8 +180,8 @@ export const DEFAULT_RIG_CONFIG: RigConfig = Object.freeze({
   trailer: EXPEDITION_2_2021,
   steering: DEFAULT_STEERING_GEOMETRY,
   articulation: Object.freeze({
-    warningAngleDeg: 35,
-    criticalAngleDeg: 55,
+    warningAngleDeg: 45,
+    criticalAngleDeg: 70,
   }),
 });
 
@@ -524,6 +540,29 @@ function rectanglePolygon(
   ];
 }
 
+function rectangleAroundSegment(
+  start: Point,
+  end: Point,
+  widthM: number,
+): Point[] {
+  const delta = subtractPoints(end, start);
+  const length = Math.hypot(delta.x, delta.y);
+  if (!(length > GEOMETRY_EPSILON) || !(widthM > 0)) {
+    throw new RangeError("segment and width must be non-zero");
+  }
+  const halfWidth = widthM / 2;
+  const normal = {
+    x: (-delta.y / length) * halfWidth,
+    y: (delta.x / length) * halfWidth,
+  };
+  return [
+    addPoints(start, normal),
+    addPoints(end, normal),
+    subtractPoints(end, normal),
+    subtractPoints(start, normal),
+  ];
+}
+
 export function getTruckBodyPolygon(
   state: RigState,
   config: RigConfig = DEFAULT_RIG_CONFIG,
@@ -544,17 +583,62 @@ export function getTrailerBodyPolygon(
   config: RigConfig = DEFAULT_RIG_CONFIG,
 ): Point[] {
   const trailer = config.trailer;
-  const halfWidth = trailer.bodyWidthM / 2;
-  // Local +x points from the axle toward the hitch. The point at the hitch
-  // makes the footprint include the A-frame tongue as well as the main body.
-  const localPolygon: Point[] = [
-    { x: trailer.hitchToAxleM, y: 0 },
-    { x: trailer.axleToBodyFrontM, y: halfWidth },
-    { x: -trailer.axleToBodyRearM, y: halfWidth },
-    { x: -trailer.axleToBodyRearM, y: -halfWidth },
-    { x: trailer.axleToBodyFrontM, y: -halfWidth },
-  ];
-  return transformPolygon(localPolygon, getTrailerPose(state, config));
+  return transformPolygon(
+    rectanglePolygon(
+      trailer.axleToBodyFrontM,
+      trailer.axleToBodyRearM,
+      trailer.bodyWidthM,
+    ),
+    getTrailerPose(state, config),
+  );
+}
+
+export function getTrailerWheelEnvelopePolygon(
+  state: RigState,
+  config: RigConfig = DEFAULT_RIG_CONFIG,
+): Point[] {
+  const trailer = config.trailer;
+  return transformPolygon(
+    rectanglePolygon(
+      trailer.wheelEnvelopeLengthM / 2,
+      trailer.wheelEnvelopeLengthM / 2,
+      trailer.overallWidthM,
+    ),
+    getTrailerPose(state, config),
+  );
+}
+
+export function getTrailerTonguePolygons(
+  state: RigState,
+  config: RigConfig = DEFAULT_RIG_CONFIG,
+): Point[][] {
+  const trailer = config.trailer;
+  const attachmentHalfWidth = Math.min(
+    trailer.bodyWidthM * 0.44,
+    31 * INCHES_TO_METRES,
+  );
+  const couplerClearanceM = Math.max(
+    trailer.tongueRailWidthM * 1.5,
+    7 * INCHES_TO_METRES,
+  );
+  const railStart = {
+    x: trailer.hitchToAxleM - couplerClearanceM,
+    y: 0,
+  };
+  const frame = getTrailerPose(state, config);
+  return [-1, 1].map((side) =>
+    transformPolygon(
+      rectangleAroundSegment(
+        railStart,
+        {
+          x: trailer.axleToBodyFrontM + trailer.tongueRailWidthM / 2,
+          y: side * attachmentHalfWidth,
+        },
+        trailer.tongueRailWidthM,
+      ),
+      frame,
+    ),
+  );
 }
 
 export function getRigBodyPolygons(
@@ -564,6 +648,8 @@ export function getRigBodyPolygons(
   return {
     truck: getTruckBodyPolygon(state, config),
     trailer: getTrailerBodyPolygon(state, config),
+    trailerWheels: getTrailerWheelEnvelopePolygon(state, config),
+    trailerTongue: getTrailerTonguePolygons(state, config),
   };
 }
 
@@ -750,12 +836,21 @@ export function getRigCollisions(
   config: RigConfig = DEFAULT_RIG_CONFIG,
 ): RigCollision[] {
   const polygons = getRigBodyPolygons(state, config);
+  const trailerPolygons = [
+    polygons.trailer,
+    polygons.trailerWheels,
+    ...polygons.trailerTongue,
+  ];
   const collisions: RigCollision[] = [];
   for (const obstacle of obstacles) {
     if (polygonIntersectsObstacle(polygons.truck, obstacle)) {
       collisions.push({ obstacleId: obstacle.id, component: "truck" });
     }
-    if (polygonIntersectsObstacle(polygons.trailer, obstacle)) {
+    if (
+      trailerPolygons.some((polygon) =>
+        polygonIntersectsObstacle(polygon, obstacle),
+      )
+    ) {
       collisions.push({ obstacleId: obstacle.id, component: "trailer" });
     }
   }
@@ -769,24 +864,35 @@ export function getMinimumRigClearanceM(
 ): number {
   if (obstacles.length === 0) return Number.POSITIVE_INFINITY;
   const polygons = getRigBodyPolygons(state, config);
+  const trailerPolygons = [
+    polygons.trailer,
+    polygons.trailerWheels,
+    ...polygons.trailerTongue,
+  ];
   let minimum = Number.POSITIVE_INFINITY;
   for (const obstacle of obstacles) {
     minimum = Math.min(
       minimum,
       distancePolygonToObstacle(polygons.truck, obstacle),
-      distancePolygonToObstacle(polygons.trailer, obstacle),
+      ...trailerPolygons.map((polygon) =>
+        distancePolygonToObstacle(polygon, obstacle),
+      ),
     );
   }
   return minimum;
 }
 
-/** Detects overlap between the truck footprint and trailer/tongue footprint. */
+/** Detects overlap between the truck and any trailer body/frame component. */
 export function rigSelfIntersects(
   state: RigState,
   config: RigConfig = DEFAULT_RIG_CONFIG,
 ): boolean {
   const polygons = getRigBodyPolygons(state, config);
-  return polygonsIntersect(polygons.truck, polygons.trailer);
+  return [
+    polygons.trailer,
+    polygons.trailerWheels,
+    ...polygons.trailerTongue,
+  ].some((polygon) => polygonsIntersect(polygons.truck, polygon));
 }
 
 export function makeTrajectorySample(

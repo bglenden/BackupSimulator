@@ -342,8 +342,8 @@ input:disabled {
 
 .workspace {
   width: min(1600px, 100%);
-  min-height: 650px;
-  height: calc(100vh - 160px);
+  min-height: 0;
+  height: calc(100svh - 162px);
   margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -1182,30 +1182,193 @@ kbd {
   white-space: nowrap;
 }
 
+@media (min-width: 1121px) and (max-height: 900px) {
+  .control-rail {
+    overflow: hidden;
+    gap: 6px;
+  }
+
+  .wheel-card {
+    padding: 8px;
+  }
+
+  .wheel-card .card-heading-row,
+  .aid-card .card-heading-row {
+    min-height: 28px;
+  }
+
+  .wheel-card .card-heading-row h2,
+  .aid-card .card-heading-row h2 {
+    margin-top: 1px;
+    font-size: 12px;
+  }
+
+  .steering-wheel-hitbox {
+    width: min(130px, 88%);
+    margin-top: 0;
+  }
+
+  .steering-wheel {
+    border-width: 10px;
+  }
+
+  .grip-readout {
+    min-height: 25px;
+    padding: 4px 6px;
+    font-size: 8px;
+  }
+
+  .grip-readout span {
+    font-size: 7px;
+  }
+
+  .telemetry-grid {
+    gap: 5px;
+  }
+
+  .telemetry-card {
+    min-height: 55px;
+    padding: 6px;
+    border-radius: 9px;
+  }
+
+  .telemetry-card strong {
+    margin-top: 1px;
+    font-size: 14px;
+  }
+
+  .aid-card {
+    padding: 8px;
+  }
+
+  .toggle-row {
+    min-height: 34px;
+  }
+
+  .toggle-row small,
+  .best-line {
+    display: none;
+  }
+
+  .recovery-actions {
+    gap: 5px;
+  }
+
+  .recovery-actions .secondary-button {
+    min-height: 36px;
+  }
+}
+
 @media (max-width: 1120px) {
   .workspace {
-    height: auto;
+    height: calc(100svh - 162px);
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) 210px;
+    gap: 9px;
   }
 
   .simulator-card {
-    min-height: 660px;
+    min-height: 0;
   }
 
   .control-rail {
     display: grid;
-    overflow: visible;
-    grid-template-columns: 1.15fr 0.9fr 1fr;
-    align-items: start;
+    overflow: hidden;
+    grid-template-columns: 1.1fr 0.95fr 1fr;
+    grid-template-rows: minmax(0, 1fr) 38px;
+    align-items: stretch;
+    gap: 6px;
   }
 
   .wheel-card {
-    grid-row: span 2;
+    grid-row: 1 / -1;
+    padding: 8px;
   }
 
-  .recovery-actions,
+  .wheel-card .card-heading-row {
+    min-height: 28px;
+  }
+
+  .wheel-card .card-heading-row h2 {
+    margin-top: 1px;
+    font-size: 12px;
+  }
+
+  .steering-wheel-hitbox {
+    width: min(130px, 88%);
+    margin-top: 0;
+  }
+
+  .steering-wheel {
+    border-width: 10px;
+  }
+
+  .grip-readout {
+    min-height: 25px;
+    padding: 4px 6px;
+    font-size: 8px;
+  }
+
+  .grip-readout span {
+    font-size: 7px;
+  }
+
+  .telemetry-grid {
+    min-height: 0;
+    grid-column: 2;
+    grid-row: 1;
+    gap: 5px;
+  }
+
+  .telemetry-card {
+    min-height: 0;
+    padding: 6px;
+    border-radius: 9px;
+  }
+
+  .telemetry-card strong {
+    margin-top: 1px;
+    font-size: 14px;
+  }
+
+  .aid-card {
+    min-height: 0;
+    padding: 8px;
+    grid-column: 3;
+    grid-row: 1 / -1;
+  }
+
+  .aid-card .card-heading-row {
+    min-height: 28px;
+  }
+
+  .aid-card .card-heading-row h2 {
+    margin-top: 1px;
+    font-size: 12px;
+  }
+
+  .toggle-row {
+    min-height: 35px;
+  }
+
+  .toggle-row small {
+    display: none;
+  }
+
+  .recovery-actions {
+    grid-column: 2;
+    grid-row: 2;
+    gap: 5px;
+  }
+
+  .recovery-actions .secondary-button {
+    min-height: 38px;
+    padding: 0 5px;
+    font-size: 8px;
+  }
+
   .best-line {
-    grid-column: 2 / -1;
+    display: none;
   }
 }
 
@@ -1242,21 +1405,21 @@ kbd {
 
   .workspace {
     min-height: 0;
+    height: calc(100svh - 174px);
   }
 
   .simulator-card {
-    min-height: 620px;
+    min-height: 0;
   }
 
   .simulator-status {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 8px;
+    min-height: 64px;
+    padding: 9px 12px;
+    gap: 10px;
   }
 
   .run-readouts {
-    align-self: stretch;
-    justify-content: flex-start;
+    max-width: 45%;
     overflow-x: auto;
   }
 
@@ -1266,11 +1429,7 @@ kbd {
   }
 
   .control-rail {
-    display: flex;
-  }
-
-  .steering-wheel-hitbox {
-    max-width: 260px;
+    display: grid;
   }
 
   .incident-banner {
@@ -1302,18 +1461,17 @@ kbd {
   }
 
   .simulator-card {
-    min-height: 570px;
     border-radius: 16px;
   }
 
   .canvas-wrap {
-    min-height: 390px;
+    min-height: 0;
   }
 
   .simulator-footer {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 3px;
+    min-height: 36px;
+    padding: 5px 10px;
+    gap: 8px;
   }
 
   .finish-floating {
