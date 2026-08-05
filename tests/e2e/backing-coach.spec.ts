@@ -1,4 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function expandDrivingDetails(page: Page) {
+  const toggle = page.getByRole("button", { name: "Show details" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(
+    page.getByRole("complementary", { name: "Driving controls" }),
+  ).toBeVisible();
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -11,7 +20,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("the simulator and every primary control fit in the viewport", async ({
+test("the simulator fits with supporting controls collapsed by default", async ({
   page,
 }) => {
   const layout = await page.evaluate(() => {
@@ -19,11 +28,7 @@ test("the simulator and every primary control fit in the viewport", async ({
       ".workspace",
       ".simulator-card",
       ".canvas-wrap",
-      ".control-rail",
       ".driving-wheel-overlay",
-      ".telemetry-grid",
-      ".aid-card",
-      ".recovery-actions",
     ];
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -74,12 +79,69 @@ test("the simulator and every primary control fit in the viewport", async ({
   expect(layout.boxes[".driving-wheel-overlay"]!.right).toBeLessThanOrEqual(
     layout.boxes[".canvas-wrap"]!.right,
   );
+  await expect(
+    page.getByRole("complementary", { name: "Driving controls" }),
+  ).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Show details" }),
+  ).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByRole("img")).toHaveAttribute(
     "aria-label",
     /setup truck trace shows the forward scoop; backing and prediction paths track the trailer rear center/,
   );
   await expect(page.locator(".canvas-legend")).toContainText("Setup truck");
   await expect(page.locator(".canvas-legend")).toContainText("Coach rear");
+});
+
+test("supporting controls expand within the viewport and collapse again", async ({
+  page,
+}) => {
+  await expandDrivingDetails(page);
+  const layout = await page.evaluate(() => {
+    const selectors = [
+      ".control-rail",
+      ".telemetry-grid",
+      ".aid-card",
+      ".recovery-actions",
+    ];
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      boxes: Object.fromEntries(
+        selectors.map((selector) => {
+          const rect = document.querySelector(selector)?.getBoundingClientRect();
+          return [
+            selector,
+            rect
+              ? {
+                  top: rect.top,
+                  right: rect.right,
+                  bottom: rect.bottom,
+                  left: rect.left,
+                }
+              : null,
+          ];
+        }),
+      ),
+    };
+  });
+  for (const [selector, box] of Object.entries(layout.boxes)) {
+    expect(box, `${selector} should exist`).not.toBeNull();
+    expect(box!.left, `${selector} left edge`).toBeGreaterThanOrEqual(-1);
+    expect(box!.right, `${selector} right edge`).toBeLessThanOrEqual(
+      layout.viewport.width + 1,
+    );
+    expect(box!.top, `${selector} top edge`).toBeGreaterThanOrEqual(-1);
+    expect(box!.bottom, `${selector} bottom edge`).toBeLessThanOrEqual(
+      layout.viewport.height + 1,
+    );
+  }
+
+  const hide = page.getByRole("button", { name: "Hide details" });
+  await expect(hide).toHaveAttribute("aria-expanded", "true");
+  await hide.click();
+  await expect(
+    page.getByRole("complementary", { name: "Driving controls" }),
+  ).toBeHidden();
 });
 
 test("the steering control grows to use available laptop space", async ({
@@ -115,6 +177,7 @@ test("the steering control grows to use available laptop space", async ({
 test("a real drive cycle moves, steers, and stops on key release", async ({
   page,
 }) => {
+  await expandDrivingDetails(page);
   const motion = page
     .getByRole("region", { name: "Live telemetry" })
     .locator(".telemetry-card")
@@ -163,6 +226,7 @@ test("the steering control stays opposite the selected campsite", async ({
 });
 
 test("W and S remain forward and reverse aliases", async ({ page }) => {
+  await expandDrivingDetails(page);
   const motion = page
     .getByRole("region", { name: "Live telemetry" })
     .locator(".telemetry-card")
@@ -182,6 +246,7 @@ test("W and S remain forward and reverse aliases", async ({ page }) => {
 test("a quick second direction press runs fast only until release", async ({
   page,
 }) => {
+  await expandDrivingDetails(page);
   const motion = page
     .getByRole("region", { name: "Live telemetry" })
     .locator(".telemetry-card")
@@ -320,6 +385,7 @@ test("a guided recovery can move away from contact without reopening the inciden
   );
   const browserNow = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(new Date(browserNow + 1_000));
+  await expandDrivingDetails(page);
 
   const wheel = page.getByRole("slider", { name: "Steering wheel" });
   const phase = page.locator(".simulator-status .eyebrow");

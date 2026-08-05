@@ -1318,6 +1318,7 @@ export function BackingCoachApp() {
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [activePanel, setActivePanel] = useState<Panel | null>(null);
+  const [controlsExpanded, setControlsExpanded] = useState(false);
   const [tutorialActive, setTutorialActive] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const [wheelDeg, setWheelDeg] = useState(0);
@@ -2868,7 +2869,9 @@ export function BackingCoachApp() {
         </p>
       </section>
 
-      <section className="workspace">
+      <section
+        className={`workspace ${controlsExpanded ? "controls-expanded" : "controls-collapsed"}`}
+      >
         <div className="simulator-card">
           <div className="simulator-status">
             <div>
@@ -3055,14 +3058,26 @@ export function BackingCoachApp() {
               Hold <kbd>↑</kbd>/<kbd>↓</kbd> to creep · Double-tap and hold for
               fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
             </p>
-            <button
-              className="text-button"
-              type="button"
-              disabled={tutorialActive || replaying || attemptCompleted}
-              onClick={finishAttempt}
-            >
-              End & review attempt
-            </button>
+            <div className="simulator-footer-actions">
+              <button
+                className="details-toggle"
+                type="button"
+                aria-expanded={controlsExpanded}
+                aria-controls="driving-controls"
+                onClick={() => setControlsExpanded((value) => !value)}
+              >
+                {controlsExpanded ? "Hide details" : "Show details"}
+                <span aria-hidden="true">⌄</span>
+              </button>
+              <button
+                className="text-button"
+                type="button"
+                disabled={tutorialActive || replaying || attemptCompleted}
+                onClick={finishAttempt}
+              >
+                End & review attempt
+              </button>
+            </div>
           </div>
 
           {incident ? (
@@ -3101,7 +3116,12 @@ export function BackingCoachApp() {
           ) : null}
         </div>
 
-        <aside className="control-rail" aria-label="Driving controls">
+        <aside
+          className="control-rail"
+          id="driving-controls"
+          aria-label="Driving controls"
+          hidden={!controlsExpanded}
+        >
           <section className="telemetry-grid" aria-label="Live telemetry">
             <div className="telemetry-card">
               <p>Road wheels</p>
