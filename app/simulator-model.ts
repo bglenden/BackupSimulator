@@ -16,7 +16,7 @@ export const DEGREES_TO_RADIANS = Math.PI / 180;
 export const RADIANS_TO_DEGREES = 180 / Math.PI;
 export const DEFAULT_PHYSICS_STEP_SECONDS = 1 / 120;
 export const DEFAULT_CREEP_SPEED_MPS = 0.75;
-export const DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND = 0.5;
+export const DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND = 0.25;
 export const COACHING_GUIDE_SAMPLE_INTERVAL_SECONDS = 0.12;
 
 const GEOMETRY_EPSILON = 1e-9;
@@ -400,6 +400,19 @@ export function moveSteeringWheelToward(
     : Math.max(targetDeg, currentDeg - maximumDeltaDeg);
 }
 
+export function coachingCreepSpeedMps(
+  maximumTurnsPerSecond: number,
+): number {
+  const resolvedRate =
+    resolveMaximumSteeringWheelTurnsPerSecond(
+      maximumTurnsPerSecond,
+    );
+  return (
+    DEFAULT_CREEP_SPEED_MPS *
+    clamp(resolvedRate / 0.5, 0.2, 1)
+  );
+}
+
 function appendCoachingControl(
   points: Point[],
   states: RigState[],
@@ -415,14 +428,16 @@ function appendCoachingControl(
   readonly steeringWheelDeg: number;
   readonly maximumAbsArticulationRad: number;
 } {
-  const speedMps = 0.75 * control.direction;
+  const speedMps =
+    coachingCreepSpeedMps(
+      maximumSteeringWheelTurnsPerSecond,
+    ) * control.direction;
   const targetSteeringWheelDeg =
     maximumSteeringWheelAngleDeg(config.steering) *
     control.steeringFraction *
     sideSign;
-  const sampleDistanceM = 0.12;
-  const steps = Math.max(1, Math.ceil(control.distanceM / sampleDistanceM));
   const durationSeconds = control.distanceM / Math.abs(speedMps);
+  const steps = Math.max(1, Math.ceil(durationSeconds / 0.16));
   const deltaSeconds = durationSeconds / steps;
   let state = initialState;
   let steeringWheelDeg = initialSteeringWheelDeg;
@@ -487,7 +502,7 @@ export function buildCampsiteCoachingGuide(
     },
     {
       steeringFraction: 0.6618,
-      distanceM: 3.375 * geometryScale,
+      distanceM: 3.395 * geometryScale,
       direction: 1,
     },
   ];
@@ -585,9 +600,11 @@ export function buildCampsiteBackingGuide(
   let maximumAbsArticulationRad = Math.abs(
     getArticulationAngleRad(startState),
   );
-  const speedMps = -0.75;
+  const speedMps = -coachingCreepSpeedMps(
+    maximumSteeringWheelTurnsPerSecond,
+  );
   const deltaSeconds = 0.02;
-  const maximumDurationSeconds = 26;
+  const maximumDurationSeconds = 20 / Math.abs(speedMps);
   const initialTurnArticulationRad = getArticulationAngleRad(startState);
   const settledArticulationRad = degreesToRadians(0.5);
   let straightening = false;
@@ -604,6 +621,8 @@ export function buildCampsiteBackingGuide(
       elapsedSeconds,
       initialTurnArticulationRad,
       config,
+      speedMps,
+      maximumSteeringWheelTurnsPerSecond,
     );
     straightening = steeringTarget.straightening;
     steeringWheelDeg = moveSteeringWheelToward(
@@ -672,10 +691,22 @@ export function getBackingCoachSteeringTarget(
   initialArticulationRad: number,
   config: RigConfig = DEFAULT_RIG_CONFIG,
   backingSpeedMps = -DEFAULT_CREEP_SPEED_MPS,
+  maximumSteeringWheelTurnsPerSecond =
+    DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND,
 ): BackingCoachSteeringTarget {
   const speedMps = Math.min(-0.05, backingSpeedMps);
-  const articulationRampSeconds = 3;
-  const desiredTurnArticulationRad = sideSign * degreesToRadians(32);
+  const steeringRateScale = clamp(
+    0.5 /
+      resolveMaximumSteeringWheelTurnsPerSecond(
+        maximumSteeringWheelTurnsPerSecond,
+      ),
+    1,
+    5,
+  );
+  const articulationRampSeconds =
+    3 * steeringRateScale;
+  const desiredTurnArticulationRad =
+    sideSign * degreesToRadians(32);
   const trailerTurnProgressRad =
     -sideSign * normalizeAngle(state.trailerHeadingRad);
   const straightening =
@@ -693,7 +724,9 @@ export function getBackingCoachSteeringTarget(
     : initialArticulationRad +
       (desiredTurnArticulationRad - initialArticulationRad) *
         smoothRamp;
-  const correctionGain = straightening ? 0.625 : 0.5;
+  const correctionGain = straightening
+    ? 0.625 / Math.max(1, steeringRateScale)
+    : 0.5 / Math.max(1, steeringRateScale);
   const desiredArticulationRate =
     correctionGain * (desiredArticulationRad - articulationRad);
   const truckHeadingRate =

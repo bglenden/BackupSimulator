@@ -20,6 +20,7 @@ import {
   buildCampsiteBackingGuide,
   buildCampsiteCoachingGuide,
   clamp,
+  coachingCreepSpeedMps,
   computeTrailerPlacementError,
   createRigState,
   getArticulationAngleRad,
@@ -142,6 +143,7 @@ interface RigForm {
 }
 
 interface SavedSettings {
+  settingsVersion: number;
   difficulty: Difficulty;
   side: BackingSide;
   mode: TrainingMode;
@@ -155,6 +157,7 @@ interface SavedSettings {
 }
 
 const SETTINGS_KEY = "backing-coach-settings-v1";
+const SETTINGS_VERSION = 2;
 const HISTORY_KEY = "backing-coach-history-v1";
 const WELCOME_KEY = "backing-coach-welcome-v1";
 const WORLD = { minX: 0, maxX: 40, minY: 0, maxY: 28 };
@@ -295,6 +298,7 @@ function sanitizeSettings(value: unknown): SavedSettings | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Partial<SavedSettings>;
   return {
+    settingsVersion: SETTINGS_VERSION,
     difficulty: ["learn", "practice", "challenge"].includes(
       candidate.difficulty ?? "",
     )
@@ -315,12 +319,16 @@ function sanitizeSettings(value: unknown): SavedSettings | null {
     cuesOn: typeof candidate.cuesOn === "boolean" ? candidate.cuesOn : true,
     soundOn:
       typeof candidate.soundOn === "boolean" ? candidate.soundOn : false,
-    maxSteeringWheelTurnsPerSecond: finiteNumber(
-      candidate.maxSteeringWheelTurnsPerSecond,
-      DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND,
-      0.1,
-      2,
-    ),
+    maxSteeringWheelTurnsPerSecond:
+      candidate.settingsVersion !== SETTINGS_VERSION &&
+      candidate.maxSteeringWheelTurnsPerSecond === 0.5
+        ? DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND
+        : finiteNumber(
+            candidate.maxSteeringWheelTurnsPerSecond,
+            DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND,
+            0.1,
+            2,
+          ),
     useCustomRig:
       typeof candidate.useCustomRig === "boolean"
         ? candidate.useCustomRig
@@ -1701,6 +1709,7 @@ export function BackingCoachApp() {
   useEffect(() => {
     if (!settingsLoaded) return;
     const settings: SavedSettings = {
+      settingsVersion: SETTINGS_VERSION,
       difficulty,
       side,
       mode,
@@ -1858,9 +1867,15 @@ export function BackingCoachApp() {
       lastTime = now;
 
       if (!blockedRef.current) {
+        const baseCreepSpeedMps =
+          mode === "guided" || recoveryRef.current
+            ? coachingCreepSpeedMps(
+                maxSteeringWheelTurnsPerSecond,
+              )
+            : DEFAULT_CREEP_SPEED_MPS;
         const targetSpeed =
           directionRef.current *
-          DEFAULT_CREEP_SPEED_MPS *
+          baseCreepSpeedMps *
           (fastDrivingRef.current ? FAST_SPEED_MULTIPLIER : 1);
         const rate =
           targetSpeed === 0 || Math.sign(targetSpeed) !== Math.sign(speedRef.current)
@@ -1966,6 +1981,7 @@ export function BackingCoachApp() {
                     backingInitialArticulationRef.current,
                     rigConfig,
                     speedRef.current,
+                    maxSteeringWheelTurnsPerSecond,
                   );
                 backingGuideWheelDegRef.current =
                   moveSteeringWheelToward(
@@ -2129,6 +2145,7 @@ export function BackingCoachApp() {
     playTone,
     rigConfig,
     maxSteeringWheelTurnsPerSecond,
+    mode,
     scenario,
     stopMotion,
     tutorialActive,
@@ -2158,7 +2175,11 @@ export function BackingCoachApp() {
   const displayedState = displayedFrame?.state ?? rigState;
   const displayedWheel = displayedFrame?.steeringWheelDeg ?? wheelDeg;
   const driveSpeedMps =
-    DEFAULT_CREEP_SPEED_MPS *
+    (mode === "guided" || recoveryActive
+      ? coachingCreepSpeedMps(
+          maxSteeringWheelTurnsPerSecond,
+        )
+      : DEFAULT_CREEP_SPEED_MPS) *
     (fastDriving ? FAST_SPEED_MULTIPLIER : 1);
   const recoveryControlIndex = recoveryPlan
     ? Math.max(
@@ -2600,6 +2621,7 @@ export function BackingCoachApp() {
     backingInitialArticulationRef.current,
     rigConfig,
     -driveSpeedMps,
+    maxSteeringWheelTurnsPerSecond,
   );
   const backingGuideWheelDeg =
     hasReversed && !recoveryActive
@@ -3328,7 +3350,7 @@ export function BackingCoachApp() {
                   type="number"
                   min="0.1"
                   max="2"
-                  step="0.1"
+                  step="0.05"
                   value={maxSteeringWheelTurnsPerSecondDraft}
                   onChange={(event) =>
                     setMaxSteeringWheelTurnsPerSecondDraft(
@@ -3389,7 +3411,7 @@ export function BackingCoachApp() {
           </div>
           <p className="form-note">
             The coach path assumes the wheel can turn no faster than this rate;
-            0.5 turns/s is the default. The preset uses metres and radians
+            0.25 turns/s is the default. The preset uses metres and radians
             internally. Applying changes restarts the current attempt.
           </p>
           <div className="modal-actions">
@@ -3416,6 +3438,7 @@ export function BackingCoachApp() {
                   window.localStorage.setItem(
                     SETTINGS_KEY,
                     JSON.stringify({
+                      settingsVersion: SETTINGS_VERSION,
                       difficulty,
                       side,
                       mode,

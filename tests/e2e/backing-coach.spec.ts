@@ -284,7 +284,7 @@ test("guided mode marks the target steering position without the old grip box", 
 test("the maximum guided steering rate is configurable", async ({ page }) => {
   await page.getByRole("button", { name: "Rig setup" }).click();
   const rate = page.getByLabel("Maximum guided steering rate");
-  await expect(rate).toHaveValue("0.5");
+  await expect(rate).toHaveValue("0.25");
   await rate.fill("0.3");
   await page.getByRole("button", { name: "Apply rig" }).click();
 
@@ -297,6 +297,27 @@ test("the maximum guided steering rate is configurable", async ({ page }) => {
   await expect(
     page.getByLabel("Maximum guided steering rate"),
   ).toHaveValue("0.3");
+});
+
+test("the previous automatic steering rate migrates to the slower default", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const key = "backing-coach-settings-v1";
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+    delete saved.settingsVersion;
+    saved.maxSteeringWheelTurnsPerSecond = 0.5;
+    window.localStorage.setItem(key, JSON.stringify(saved));
+  });
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+  );
+  await page.getByRole("button", { name: "Rig setup" }).click();
+  await expect(
+    page.getByLabel("Maximum guided steering rate"),
+  ).toHaveValue("0.25");
 });
 
 test("the steering wheel supports direct mouse input and keyboard centering", async ({
@@ -372,6 +393,7 @@ test("one uninterrupted circular mouse drag reaches both multi-turn steering loc
 test("a guided recovery can move away from contact without reopening the incident", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(90_000);
   test.skip(
     testInfo.project.name !== "laptop",
     "The recovery reproduction needs one representative browser size.",
@@ -424,7 +446,7 @@ test("a guided recovery can move away from contact without reopening the inciden
   await page.getByRole("button", { name: "Guided" }).click();
 
   await page.keyboard.down("ArrowUp");
-  for (let step = 0; step < 360; step += 1) {
+  for (let step = 0; step < 700; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
     await followGuideForStep();
   }
@@ -512,6 +534,7 @@ test("a guided recovery can move away from contact without reopening the inciden
 test("the live coaching cues complete the canonical back-in without contact", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(90_000);
   test.skip(
     testInfo.project.name !== "laptop",
     "The full maneuver needs one representative browser size.",
@@ -552,7 +575,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
     }, targetDeg);
   };
   await page.keyboard.down("ArrowUp");
-  for (let step = 0; step < 360; step += 1) {
+  for (let step = 0; step < 700; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
     await setWheelTo(
       Number(await wheel.getAttribute("data-guide-target-deg")),
@@ -568,7 +591,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
   await expect(cue).toContainText("wheel is centred");
 
   await page.keyboard.down("ArrowDown");
-  for (let step = 0; step < 240; step += 1) {
+  for (let step = 0; step < 550; step += 1) {
     const phaseText = await phase.textContent();
     if (phaseText === "Stop here") break;
 
