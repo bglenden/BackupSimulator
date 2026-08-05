@@ -170,7 +170,7 @@ test("the steering wheel supports direct mouse input and keyboard centering", as
   await expect(wheel).toHaveAttribute("aria-valuenow", "0");
 });
 
-test("pointer input can rotate the steering wheel through its full multi-turn range", async ({
+test("one uninterrupted mouse drag reaches both multi-turn steering locks", async ({
   page,
 }) => {
   const wheel = page.getByRole("slider", { name: "Steering wheel" });
@@ -185,12 +185,10 @@ test("pointer input can rotate the steering wheel through its full multi-turn ra
     await wheel.press("Home");
     await page.mouse.move(centreX, centreY + radius);
     await page.mouse.down();
-    for (let step = 1; step <= 72; step += 1) {
-      const angle =
-        Math.PI / 2 + direction * (Math.PI * 4 * step) / 72;
+    for (let step = 1; step <= 12; step += 1) {
       await page.mouse.move(
-        centreX + Math.cos(angle) * radius,
-        centreY + Math.sin(angle) * radius,
+        centreX + direction * box.width * 0.72 * (step / 12),
+        centreY + radius,
       );
     }
     await page.mouse.up();
@@ -199,9 +197,12 @@ test("pointer input can rotate the steering wheel through its full multi-turn ra
       await wheel.getAttribute("aria-valuenow"),
     );
     expect(
-      rotationDeg * -direction,
-      "two pointer orbits should reach the corresponding steering lock",
+      rotationDeg * direction,
+      "one uninterrupted drag should reach the corresponding steering lock",
     ).toBeGreaterThan(500);
+    await expect(page.locator(".wheel-turn-counter")).toContainText(
+      "1.5×",
+    );
   }
 });
 

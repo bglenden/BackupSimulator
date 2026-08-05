@@ -1282,7 +1282,6 @@ export function BackingCoachApp() {
   const [tutorialStep, setTutorialStep] = useState(0);
   const [wheelDeg, setWheelDeg] = useState(0);
   const [lastGrip, setLastGrip] = useState<GripPosition>(null);
-  const [regripHint, setRegripHint] = useState(false);
   const [direction, setDirection] = useState<-1 | 0 | 1>(0);
   const [lastDirection, setLastDirection] = useState<-1 | 1>(1);
   const [hasReversed, setHasReversed] = useState(false);
@@ -1340,7 +1339,12 @@ export function BackingCoachApp() {
   const tutorialOriginRef = useRef<Point>({ x: 15, y: 14 });
   const dragRef = useRef<{
     lastAngle: number;
-    accumulated: number;
+    lastClientX: number;
+    lastClientY: number;
+    tangentX: number;
+    tangentY: number;
+    degreesPerPixel: number;
+    linearScrub: boolean;
     pointerId: number;
   } | null>(null);
 
@@ -2050,7 +2054,8 @@ export function BackingCoachApp() {
     const rect = event.currentTarget.getBoundingClientRect();
     const x = event.clientX - (rect.left + rect.width / 2);
     const y = rect.top + rect.height / 2 - event.clientY;
-    if (Math.hypot(x, y) < rect.width * 0.19) return;
+    const radius = Math.hypot(x, y);
+    if (radius < rect.width * 0.19) return;
     const angle = Math.atan2(y, x);
     const position: GripPosition =
       event.clientY > rect.top + rect.height * 0.62
@@ -2059,10 +2064,16 @@ export function BackingCoachApp() {
           ? "top"
           : "side";
     setLastGrip(position);
-    setRegripHint(false);
     dragRef.current = {
       lastAngle: angle,
-      accumulated: 0,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      tangentX: -y / radius,
+      tangentY: -x / radius,
+      degreesPerPixel:
+        maximumSteeringWheelAngleDeg(rigConfig.steering) /
+        (rect.width * 0.68),
+      linearScrub: event.pointerType !== "touch",
       pointerId: event.pointerId,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -2072,6 +2083,18 @@ export function BackingCoachApp() {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const rect = event.currentTarget.getBoundingClientRect();
+    if (drag.linearScrub) {
+      const deltaX = event.clientX - drag.lastClientX;
+      const deltaY = event.clientY - drag.lastClientY;
+      drag.lastClientX = event.clientX;
+      drag.lastClientY = event.clientY;
+      const tangentPixels =
+        deltaX * drag.tangentX + deltaY * drag.tangentY;
+      setWheel(
+        wheelDegRef.current + tangentPixels * drag.degreesPerPixel,
+      );
+      return;
+    }
     const x = event.clientX - (rect.left + rect.width / 2);
     const y = rect.top + rect.height / 2 - event.clientY;
     if (Math.hypot(x, y) < rect.width * 0.19) return;
@@ -2080,18 +2103,13 @@ export function BackingCoachApp() {
     if (delta > Math.PI) delta -= Math.PI * 2;
     if (delta < -Math.PI) delta += Math.PI * 2;
     const deltaDeg = radiansToDegrees(delta);
-    drag.accumulated += deltaDeg;
     drag.lastAngle = angle;
-    if (Math.abs(drag.accumulated) >= 155) {
-      setRegripHint(true);
-    }
     setWheel(wheelDegRef.current + deltaDeg);
   };
 
   const releaseWheel = (event: React.PointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.pointerId === event.pointerId) {
       dragRef.current = null;
-      setRegripHint(false);
       try {
         event.currentTarget.releasePointerCapture(event.pointerId);
       } catch {
@@ -2289,6 +2307,12 @@ export function BackingCoachApp() {
     maximumSteeringWheelAngleDeg(rigConfig.steering),
   );
   const steeringWheelMinimum = steeringWheelLimit * -1;
+  const steeringWheelLimitTurns = steeringWheelLimit / 360;
+  const steeringWheelTurns = Math.abs(wheelDeg / 360);
+  const steeringWheelProgress =
+    ((wheelDeg - steeringWheelMinimum) /
+      (steeringWheelLimit - steeringWheelMinimum)) *
+    100;
   const risk =
     hitchAngleDeg >= rigConfig.articulation.criticalAngleDeg
       ? "Critical"
@@ -2418,10 +2442,10 @@ export function BackingCoachApp() {
     }
     if (tutorialActive) {
       return [
-        "Grab the wheel at the bottom or top and rotate it. Release to re-grip.",
+        "Grab the wheel at the bottom or top and drag sideways. Keep holding for multiple turns.",
         "Center the wheel, then hold ↓. Releasing ↓ stops the rig.",
         "Grip the bottom, turn the wheel, and hold ↓ to create trailer angle.",
-        "Re-grip at the top and chase the trailer until the hitch angle returns near zero.",
+        "Grip the top and chase the trailer until the hitch angle returns near zero.",
       ][tutorialStep] ?? "Tutorial complete.";
     }
     if (recoveryActive) {
@@ -2655,13 +2679,13 @@ export function BackingCoachApp() {
                 aria-valuemin={steeringWheelMinimum}
                 aria-valuemax={steeringWheelLimit}
                 aria-valuenow={Math.round(wheelDeg)}
+                aria-valuetext={`${wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"}, ${steeringWheelTurns.toFixed(1)} of ${steeringWheelLimitTurns.toFixed(1)} turns`}
                 onPointerDown={onWheelPointerDown}
                 onPointerMove={onWheelPointerMove}
                 onPointerUp={releaseWheel}
                 onPointerCancel={releaseWheel}
                 onLostPointerCapture={() => {
                   dragRef.current = null;
-                  setRegripHint(false);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "ArrowLeft") {
@@ -2686,14 +2710,26 @@ export function BackingCoachApp() {
                   <span className="wheel-spoke spoke-three" />
                   <span className="wheel-top-mark" />
                 </div>
+                <span
+                  className={`wheel-turn-counter${wheelDeg > 0 ? " left" : wheelDeg < 0 ? " right" : ""}`}
+                  aria-hidden="true"
+                >
+                  {wheelDeg > 0 ? "↺" : wheelDeg < 0 ? "↻" : "•"}{" "}
+                  {steeringWheelTurns.toFixed(1)}×
+                </span>
+                <span className="wheel-turn-meter" aria-hidden="true">
+                  <i
+                    style={{
+                      left: `${steeringWheelProgress}%`,
+                    }}
+                  />
+                </span>
               </div>
-              <p className={`grip-readout${regripHint ? " attention" : ""}`}>
-                {regripHint
-                  ? "Release and re-grip"
-                  : lastGrip
-                    ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip`
-                    : "Grab at the top or bottom"}
-                <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {Math.abs(wheelDeg / 360).toFixed(1)} turns</span>
+              <p className="grip-readout">
+                {lastGrip
+                  ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip · keep holding`
+                  : "Grab once · drag to turn"}
+                <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {steeringWheelTurns.toFixed(1)} / {steeringWheelLimitTurns.toFixed(1)} turns</span>
               </p>
             </section>
             <div className="canvas-legend" aria-hidden="true">
