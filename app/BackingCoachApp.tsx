@@ -36,6 +36,10 @@ import {
 } from "./simulator-model";
 import { planRecovery } from "./recovery-planner";
 import type { RecoveryPlan } from "./recovery-planner";
+import {
+  projectBoundsForView,
+  projectPointForView,
+} from "./simulator-view";
 import type {
   Obstacle,
   Point,
@@ -141,6 +145,7 @@ const SETTINGS_KEY = "backing-coach-settings-v1";
 const HISTORY_KEY = "backing-coach-history-v1";
 const WELCOME_KEY = "backing-coach-welcome-v1";
 const WORLD = { minX: 0, maxX: 38, minY: 0, maxY: 28 };
+const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 
 const DEFAULT_RIG_FORM: RigForm = {
@@ -619,27 +624,36 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.clearRect(0, 0, rect.width, rect.height);
 
   const margin = 18;
+  const viewBounds = projectBoundsForView(WORLD, SIMULATOR_VIEW);
   const scale = Math.min(
-    (rect.width - margin * 2) / (WORLD.maxX - WORLD.minX),
-    (rect.height - margin * 2) / (WORLD.maxY - WORLD.minY),
+    (rect.width - margin * 2) / (viewBounds.maxX - viewBounds.minX),
+    (rect.height - margin * 2) / (viewBounds.maxY - viewBounds.minY),
   );
-  const viewWidth = (WORLD.maxX - WORLD.minX) * scale;
-  const viewHeight = (WORLD.maxY - WORLD.minY) * scale;
+  const viewWidth = (viewBounds.maxX - viewBounds.minX) * scale;
+  const viewHeight = (viewBounds.maxY - viewBounds.minY) * scale;
   const offsetX = (rect.width - viewWidth) / 2;
   const offsetY = (rect.height - viewHeight) / 2;
-  const map = (point: Point) => ({
-    x: offsetX + (point.x - WORLD.minX) * scale,
-    y: rect.height - offsetY - (point.y - WORLD.minY) * scale,
-  });
+  const map = (point: Point) => {
+    const projected = projectPointForView(point, SIMULATOR_VIEW);
+    return {
+      x: offsetX + (projected.x - viewBounds.minX) * scale,
+      y:
+        rect.height -
+        offsetY -
+        (projected.y - viewBounds.minY) * scale,
+    };
+  };
   const worldRect = (world: Rect, fill: string, stroke?: string) => {
-    const topLeft = map({ x: world.x, y: world.y + world.height });
+    const points = [
+      map({ x: world.x, y: world.y }),
+      map({ x: world.x + world.width, y: world.y }),
+      map({ x: world.x + world.width, y: world.y + world.height }),
+      map({ x: world.x, y: world.y + world.height }),
+    ];
     context.beginPath();
-    context.rect(
-      topLeft.x,
-      topLeft.y,
-      world.width * scale,
-      world.height * scale,
-    );
+    context.moveTo(points[0].x, points[0].y);
+    for (const point of points.slice(1)) context.lineTo(point.x, point.y);
+    context.closePath();
     context.fillStyle = fill;
     context.fill();
     if (stroke) {
@@ -2455,7 +2469,7 @@ export function BackingCoachApp() {
               ref={canvasRef}
               className="world-canvas"
               role="img"
-              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
+              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
             />
             <div className="canvas-legend" aria-hidden="true">
               <span><i className="legend-line ghost" /> Ideal path</span>
