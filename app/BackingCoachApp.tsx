@@ -1,0 +1,2717 @@
+"use client";
+
+/* High-frequency simulation state intentionally lives in refs; React state is
+ * published at a lower cadence for rendering and accessibility. */
+/* eslint-disable react-hooks/refs, react-hooks/set-state-in-effect */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  DEFAULT_CREEP_SPEED_MPS,
+  DEFAULT_RIG_CONFIG,
+  advanceRig,
+  clamp,
+  computeTrailerPlacementError,
+  createRigState,
+  getArticulationAngleRad,
+  getHitchPoint,
+  getMinimumRigClearanceM,
+  getRigBodyPolygons,
+  getRigCollisions,
+  getTrailerAxlePoint,
+  getTrailerBodyPolygon,
+  getTrailerPose,
+  inchesToMetres,
+  localPointToWorld,
+  maximumSteeringWheelAngleDeg,
+  normalizeAngle,
+  radiansToDegrees,
+  rigSelfIntersects,
+  simulateFutureTrajectory,
+  transformPolygon,
+} from "./simulator-model";
+import { planRecovery } from "./recovery-planner";
+import type { RecoveryPlan } from "./recovery-planner";
+import type {
+  Obstacle,
+  Point,
+  Pose,
+  RigConfig,
+  RigState,
+} from "./simulator-model";
+
+type Difficulty = "learn" | "practice" | "challenge";
+type TrainingMode = "guided" | "unassisted";
+type BackingSide = "driver" | "passenger";
+type Panel = "welcome" | "rig" | "history" | "results" | "tutorialDone";
+type GripPosition = "top" | "bottom" | "side" | null;
+
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface Scenario {
+  difficulty: Difficulty;
+  side: BackingSide;
+  sideSign: 1 | -1;
+  roadCenterY: number;
+  roadWidthM: number;
+  pad: Rect;
+  targetPose: Pose;
+  setupRearAxle: Point;
+  startState: RigState;
+  obstacles: Obstacle[];
+  tutorial: boolean;
+}
+
+interface GhostPath {
+  setup: Point[];
+  backing: Point[];
+}
+
+interface AttemptFrame {
+  timeSeconds: number;
+  state: RigState;
+  steeringWheelDeg: number;
+  direction: -1 | 0 | 1;
+}
+
+interface AttemptSummary {
+  id: string;
+  createdAt: string;
+  difficulty: Difficulty;
+  side: BackingSide;
+  mode: TrainingMode;
+  rigName: string;
+  success: boolean;
+  assisted: boolean;
+  score: number;
+  alignmentDeg: number;
+  positionErrorM: number;
+  minimumClearanceM: number | null;
+  maximumHitchAngleDeg: number;
+  pullUps: number;
+  collisions: number;
+  elapsedSeconds: number;
+}
+
+interface Incident {
+  type: "collision" | "jackknife";
+  title: string;
+  detail: string;
+  obstacleId?: string;
+}
+
+interface RigForm {
+  name: string;
+  wheelbaseIn: number;
+  truckLengthIn: number;
+  rearOverhangIn: number;
+  rearAxleToHitchIn: number;
+  truckWidthIn: number;
+  trailerHitchToAxleIn: number;
+  trailerLengthIn: number;
+  trailerBodyFrontIn: number;
+  trailerWidthIn: number;
+  steeringRatio: number;
+  roadWheelLockDeg: number;
+}
+
+interface SavedSettings {
+  difficulty: Difficulty;
+  side: BackingSide;
+  mode: TrainingMode;
+  ghostOn: boolean;
+  predictionOn: boolean;
+  cuesOn: boolean;
+  soundOn: boolean;
+  useCustomRig: boolean;
+  customRig: RigForm;
+}
+
+const SETTINGS_KEY = "backing-coach-settings-v1";
+const HISTORY_KEY = "backing-coach-history-v1";
+const WELCOME_KEY = "backing-coach-welcome-v1";
+const WORLD = { minX: 0, maxX: 38, minY: 0, maxY: 28 };
+const MAX_HISTORY = 20;
+
+const DEFAULT_RIG_FORM: RigForm = {
+  name: "My custom rig",
+  wheelbaseIn: 145,
+  truckLengthIn: 231.9,
+  rearOverhangIn: 49.1,
+  rearAxleToHitchIn: 52,
+  truckWidthIn: 79.9,
+  trailerHitchToAxleIn: 120,
+  trailerLengthIn: 166,
+  trailerBodyFrontIn: 90,
+  trailerWidthIn: 89,
+  steeringRatio: 17,
+  roadWheelLockDeg: 32,
+};
+
+const DIFFICULTY_LABELS: Record<Difficulty, string> = {
+  learn: "Learn",
+  practice: "Practice",
+  challenge: "Challenge",
+};
+
+const SIDE_LABELS: Record<BackingSide, string> = {
+  driver: "Driver side",
+  passenger: "Passenger side",
+};
+
+function finiteNumber(
+  value: unknown,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? clamp(value, minimum, maximum)
+    : fallback;
+}
+
+function sanitizeRigForm(value: Partial<RigForm> | null | undefined): RigForm {
+  const wheelbaseIn = finiteNumber(
+    value?.wheelbaseIn,
+    DEFAULT_RIG_FORM.wheelbaseIn,
+    60,
+    240,
+  );
+  const rearOverhangIn = finiteNumber(
+    value?.rearOverhangIn,
+    DEFAULT_RIG_FORM.rearOverhangIn,
+    12,
+    120,
+  );
+  const trailerHitchToAxleIn = finiteNumber(
+    value?.trailerHitchToAxleIn,
+    DEFAULT_RIG_FORM.trailerHitchToAxleIn,
+    36,
+    240,
+  );
+  return {
+    name:
+      typeof value?.name === "string" && value.name.trim()
+        ? value.name.trim().slice(0, 48)
+        : DEFAULT_RIG_FORM.name,
+    wheelbaseIn,
+    truckLengthIn: Math.max(
+      wheelbaseIn + rearOverhangIn,
+      finiteNumber(
+        value?.truckLengthIn,
+        DEFAULT_RIG_FORM.truckLengthIn,
+        120,
+        360,
+      ),
+    ),
+    rearOverhangIn,
+    rearAxleToHitchIn: finiteNumber(
+      value?.rearAxleToHitchIn,
+      DEFAULT_RIG_FORM.rearAxleToHitchIn,
+      12,
+      120,
+    ),
+    truckWidthIn: finiteNumber(
+      value?.truckWidthIn,
+      DEFAULT_RIG_FORM.truckWidthIn,
+      48,
+      120,
+    ),
+    trailerHitchToAxleIn,
+    trailerLengthIn: Math.max(
+      trailerHitchToAxleIn + 12,
+      finiteNumber(
+        value?.trailerLengthIn,
+        DEFAULT_RIG_FORM.trailerLengthIn,
+        60,
+        300,
+      ),
+    ),
+    trailerBodyFrontIn: finiteNumber(
+      value?.trailerBodyFrontIn,
+      DEFAULT_RIG_FORM.trailerBodyFrontIn,
+      12,
+      Math.max(12, trailerHitchToAxleIn - 4),
+    ),
+    trailerWidthIn: finiteNumber(
+      value?.trailerWidthIn,
+      DEFAULT_RIG_FORM.trailerWidthIn,
+      48,
+      120,
+    ),
+    steeringRatio: finiteNumber(
+      value?.steeringRatio,
+      DEFAULT_RIG_FORM.steeringRatio,
+      8,
+      30,
+    ),
+    roadWheelLockDeg: finiteNumber(
+      value?.roadWheelLockDeg,
+      DEFAULT_RIG_FORM.roadWheelLockDeg,
+      15,
+      45,
+    ),
+  };
+}
+
+function sanitizeSettings(value: unknown): SavedSettings | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Partial<SavedSettings>;
+  return {
+    difficulty: ["learn", "practice", "challenge"].includes(
+      candidate.difficulty ?? "",
+    )
+      ? (candidate.difficulty as Difficulty)
+      : "learn",
+    side: ["driver", "passenger"].includes(candidate.side ?? "")
+      ? (candidate.side as BackingSide)
+      : "driver",
+    mode: ["guided", "unassisted"].includes(candidate.mode ?? "")
+      ? (candidate.mode as TrainingMode)
+      : "guided",
+    ghostOn:
+      typeof candidate.ghostOn === "boolean" ? candidate.ghostOn : true,
+    predictionOn:
+      typeof candidate.predictionOn === "boolean"
+        ? candidate.predictionOn
+        : true,
+    cuesOn: typeof candidate.cuesOn === "boolean" ? candidate.cuesOn : true,
+    soundOn:
+      typeof candidate.soundOn === "boolean" ? candidate.soundOn : false,
+    useCustomRig:
+      typeof candidate.useCustomRig === "boolean"
+        ? candidate.useCustomRig
+        : false,
+    customRig: sanitizeRigForm(candidate.customRig),
+  };
+}
+
+function sanitizeHistory(value: unknown): AttemptSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (item): item is AttemptSummary =>
+        Boolean(
+          item &&
+            typeof item === "object" &&
+            typeof item.id === "string" &&
+            typeof item.createdAt === "string" &&
+            typeof item.score === "number" &&
+            typeof item.alignmentDeg === "number" &&
+            typeof item.pullUps === "number",
+        ),
+    )
+    .slice(0, MAX_HISTORY);
+}
+
+function formatInches(metres: number | null): string {
+  if (metres === null || !Number.isFinite(metres)) return "—";
+  const totalInches = Math.max(0, Math.round(metres / 0.0254));
+  const feet = Math.floor(totalInches / 12);
+  const inches = totalInches % 12;
+  return feet > 0 ? `${feet}′ ${inches}″` : `${inches}″`;
+}
+
+function formatTime(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+function safeParse<T>(value: string | null, fallback: T): T {
+  if (!value) return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function makeRigConfig(useCustom: boolean, form: RigForm): RigConfig {
+  if (!useCustom) return DEFAULT_RIG_CONFIG;
+  form = sanitizeRigForm(form);
+  const frontDistanceIn = Math.max(
+    form.wheelbaseIn,
+    form.truckLengthIn - form.rearOverhangIn,
+  );
+  const trailerRearIn = Math.max(
+    12,
+    form.trailerLengthIn - form.trailerHitchToAxleIn,
+  );
+  return {
+    truck: {
+      wheelbaseM: inchesToMetres(form.wheelbaseIn),
+      rearAxleToHitchM: inchesToMetres(form.rearAxleToHitchIn),
+      rearAxleToFrontBumperM: inchesToMetres(frontDistanceIn),
+      rearAxleToRearBumperM: inchesToMetres(form.rearOverhangIn),
+      bodyWidthM: inchesToMetres(form.truckWidthIn),
+    },
+    trailer: {
+      hitchToAxleM: inchesToMetres(form.trailerHitchToAxleIn),
+      axleToBodyFrontM: inchesToMetres(
+        Math.min(form.trailerBodyFrontIn, form.trailerHitchToAxleIn - 4),
+      ),
+      axleToBodyRearM: inchesToMetres(trailerRearIn),
+      bodyWidthM: inchesToMetres(form.trailerWidthIn),
+    },
+    steering: {
+      steeringRatio: form.steeringRatio,
+      maxRoadWheelAngleDeg: form.roadWheelLockDeg,
+    },
+    articulation: DEFAULT_RIG_CONFIG.articulation,
+  };
+}
+
+function makeScenario(
+  difficulty: Difficulty,
+  side: BackingSide,
+  tutorial: boolean,
+): Scenario {
+  const sideSign: 1 | -1 = side === "driver" ? 1 : -1;
+  const roadCenterY = 14;
+  const geometry = {
+    learn: { road: 7.4, padWidth: 5.3, padLength: 10.4, treeRadius: 0.34 },
+    practice: { road: 6.1, padWidth: 4.4, padLength: 10.4, treeRadius: 0.46 },
+    challenge: { road: 5.0, padWidth: 3.65, padLength: 10.4, treeRadius: 0.56 },
+  }[difficulty];
+  const padCenterX = 23.5;
+  const entranceY = roadCenterY + sideSign * (geometry.road / 2);
+  const farY = entranceY + sideSign * geometry.padLength;
+  const pad: Rect = {
+    x: padCenterX - geometry.padWidth / 2,
+    y: Math.min(entranceY, farY),
+    width: geometry.padWidth,
+    height: Math.abs(farY - entranceY),
+  };
+  const targetY = entranceY + sideSign * 6.35;
+  const targetPose: Pose = {
+    position: { x: padCenterX, y: targetY },
+    headingRad: -sideSign * Math.PI * 0.5,
+  };
+  const obstacles: Obstacle[] = tutorial
+    ? []
+    : [
+        {
+          id: "entry-tree-west",
+          kind: "circle",
+          center: {
+            x: pad.x - 0.62,
+            y: entranceY + sideSign * 0.85,
+          },
+          radiusM: geometry.treeRadius,
+        },
+        {
+          id: "entry-tree-east",
+          kind: "circle",
+          center: {
+            x: pad.x + pad.width + 0.62,
+            y: entranceY + sideSign * 0.85,
+          },
+          radiusM: geometry.treeRadius,
+        },
+        {
+          id: "utility-post",
+          kind: "circle",
+          center: {
+            x: pad.x + pad.width + 0.48,
+            y: farY - sideSign * 1.15,
+          },
+          radiusM: difficulty === "learn" ? 0.2 : 0.29,
+        },
+      ];
+
+  return {
+    difficulty,
+    side,
+    sideSign,
+    roadCenterY,
+    roadWidthM: tutorial ? 11 : geometry.road,
+    pad,
+    targetPose,
+    setupRearAxle: { x: 31, y: roadCenterY },
+    startState: createRigState(
+      { x: tutorial ? 15 : 10, y: roadCenterY },
+      0,
+      0,
+    ),
+    obstacles,
+    tutorial,
+  };
+}
+
+function cubicBezier(
+  a: Point,
+  b: Point,
+  c: Point,
+  d: Point,
+  steps: number,
+): Point[] {
+  return Array.from({ length: steps + 1 }, (_, index) => {
+    const t = index / steps;
+    const inv = 1 - t;
+    return {
+      x:
+        inv * inv * inv * a.x +
+        3 * inv * inv * t * b.x +
+        3 * inv * t * t * c.x +
+        t * t * t * d.x,
+      y:
+        inv * inv * inv * a.y +
+        3 * inv * inv * t * b.y +
+        3 * inv * t * t * c.y +
+        t * t * t * d.y,
+    };
+  });
+}
+
+function makeGhostPath(
+  scenario: Scenario,
+  config: RigConfig,
+  replannedFrom?: RigState | null,
+): GhostPath {
+  const setupState = createRigState(scenario.setupRearAxle, 0, 0);
+  const setupAxle = getTrailerAxlePoint(setupState, config);
+  const startAxle = getTrailerAxlePoint(
+    replannedFrom ?? scenario.startState,
+    config,
+  );
+  const setup = replannedFrom
+    ? []
+    : Array.from({ length: 42 }, (_, index) => ({
+        x: startAxle.x + (setupAxle.x - startAxle.x) * (index / 41),
+        y: scenario.roadCenterY,
+      }));
+  const curveStart = replannedFrom ? startAxle : setupAxle;
+  const side = scenario.sideSign;
+  const target = scenario.targetPose.position;
+  const firstControl = {
+    x: Math.max(target.x + 0.4, curveStart.x - 4.2),
+    y: curveStart.y,
+  };
+  const secondControl = {
+    x: target.x,
+    y: scenario.roadCenterY + side * 4.1,
+  };
+  return {
+    setup,
+    backing: cubicBezier(
+      curveStart,
+      firstControl,
+      secondControl,
+      target,
+      58,
+    ),
+  };
+}
+
+function trailerInsidePad(
+  state: RigState,
+  scenario: Scenario,
+  config: RigConfig,
+): boolean {
+  const polygon = getTrailerBodyPolygon(state, config);
+  const tolerance = 0.06;
+  return polygon.every(
+    (point) =>
+      point.x >= scenario.pad.x - tolerance &&
+      point.x <= scenario.pad.x + scenario.pad.width + tolerance &&
+      point.y >= scenario.pad.y - tolerance &&
+      point.y <= scenario.pad.y + scenario.pad.height + tolerance,
+  );
+}
+
+function scoreAttempt(
+  state: RigState,
+  scenario: Scenario,
+  config: RigConfig,
+  metrics: {
+    minimumClearanceM: number;
+    maximumHitchAngleDeg: number;
+    pullUps: number;
+    collisions: number;
+  },
+): {
+  success: boolean;
+  score: number;
+  alignmentDeg: number;
+  positionErrorM: number;
+} {
+  const error = computeTrailerPlacementError(state, scenario.targetPose, config);
+  const alignmentDeg = Math.abs(radiansToDegrees(error.headingRad));
+  const inside = trailerInsidePad(state, scenario, config);
+  const success = inside && alignmentDeg <= 8;
+  const clearancePenalty =
+    Number.isFinite(metrics.minimumClearanceM) &&
+    metrics.minimumClearanceM < 0.45
+      ? (0.45 - metrics.minimumClearanceM) * 22
+      : 0;
+  const raw =
+    100 -
+    alignmentDeg * 1.5 -
+    error.distanceM * 11 -
+    metrics.pullUps * 2 -
+    metrics.collisions * 14 -
+    Math.max(0, metrics.maximumHitchAngleDeg - 30) * 0.45 -
+    clearancePenalty;
+  return {
+    success,
+    score: Math.round(clamp(success ? raw : Math.min(raw, 69), 0, 100)),
+    alignmentDeg,
+    positionErrorM: error.distanceM,
+  };
+}
+
+interface DrawOptions {
+  state: RigState;
+  scenario: Scenario;
+  config: RigConfig;
+  steeringWheelDeg: number;
+  direction: -1 | 0 | 1;
+  lastDirection: -1 | 1;
+  ghostOn: boolean;
+  predictionOn: boolean;
+  ghost: GhostPath;
+  replannedGhost: GhostPath | null;
+  actualFrames: AttemptFrame[];
+  replayIndex: number | null;
+  incidentObstacleId?: string;
+  recoveryActive: boolean;
+  recoveryPath: readonly Point[];
+  recoveryCheckpoint?: Point;
+}
+
+function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(rect.width * dpr);
+  const pixelHeight = Math.round(rect.height * dpr);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
+  context.clearRect(0, 0, rect.width, rect.height);
+
+  const margin = 18;
+  const scale = Math.min(
+    (rect.width - margin * 2) / (WORLD.maxX - WORLD.minX),
+    (rect.height - margin * 2) / (WORLD.maxY - WORLD.minY),
+  );
+  const viewWidth = (WORLD.maxX - WORLD.minX) * scale;
+  const viewHeight = (WORLD.maxY - WORLD.minY) * scale;
+  const offsetX = (rect.width - viewWidth) / 2;
+  const offsetY = (rect.height - viewHeight) / 2;
+  const map = (point: Point) => ({
+    x: offsetX + (point.x - WORLD.minX) * scale,
+    y: rect.height - offsetY - (point.y - WORLD.minY) * scale,
+  });
+  const worldRect = (world: Rect, fill: string, stroke?: string) => {
+    const topLeft = map({ x: world.x, y: world.y + world.height });
+    context.beginPath();
+    context.rect(
+      topLeft.x,
+      topLeft.y,
+      world.width * scale,
+      world.height * scale,
+    );
+    context.fillStyle = fill;
+    context.fill();
+    if (stroke) {
+      context.strokeStyle = stroke;
+      context.lineWidth = 1.4;
+      context.stroke();
+    }
+  };
+  const polyline = (
+    points: readonly Point[],
+    stroke: string,
+    width: number,
+    dash: number[] = [],
+  ) => {
+    if (points.length < 2) return;
+    context.beginPath();
+    const first = map(points[0]);
+    context.moveTo(first.x, first.y);
+    for (const point of points.slice(1)) {
+      const mapped = map(point);
+      context.lineTo(mapped.x, mapped.y);
+    }
+    context.strokeStyle = stroke;
+    context.lineWidth = width;
+    context.setLineDash(dash);
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    context.stroke();
+    context.setLineDash([]);
+  };
+  const polygon = (
+    points: readonly Point[],
+    fill: string,
+    stroke: string,
+    width = 1.5,
+  ) => {
+    if (points.length < 3) return;
+    context.beginPath();
+    const first = map(points[0]);
+    context.moveTo(first.x, first.y);
+    for (const point of points.slice(1)) {
+      const mapped = map(point);
+      context.lineTo(mapped.x, mapped.y);
+    }
+    context.closePath();
+    context.fillStyle = fill;
+    context.fill();
+    context.strokeStyle = stroke;
+    context.lineWidth = width;
+    context.stroke();
+  };
+
+  context.fillStyle = "#dde3d3";
+  context.fillRect(0, 0, rect.width, rect.height);
+
+  const road: Rect = {
+    x: WORLD.minX,
+    y: options.scenario.roadCenterY - options.scenario.roadWidthM / 2,
+    width: WORLD.maxX - WORLD.minX,
+    height: options.scenario.roadWidthM,
+  };
+  worldRect(road, "#c9c4ba", "#a29d93");
+  const centreLeft = map({ x: 0, y: options.scenario.roadCenterY });
+  const centreRight = map({ x: 38, y: options.scenario.roadCenterY });
+  context.beginPath();
+  context.moveTo(centreLeft.x, centreLeft.y);
+  context.lineTo(centreRight.x, centreRight.y);
+  context.setLineDash([13, 12]);
+  context.strokeStyle = "rgba(255,255,255,.55)";
+  context.lineWidth = 1.5;
+  context.stroke();
+  context.setLineDash([]);
+
+  if (!options.scenario.tutorial) {
+    worldRect(options.scenario.pad, "#d9c39a", "#8d7654");
+    const padCenterX =
+      options.scenario.pad.x + options.scenario.pad.width / 2;
+    const padStart = map({
+      x: padCenterX,
+      y: options.scenario.pad.y + 0.55,
+    });
+    const padEnd = map({
+      x: padCenterX,
+      y: options.scenario.pad.y + options.scenario.pad.height - 0.55,
+    });
+    context.beginPath();
+    context.moveTo(padStart.x, padStart.y);
+    context.lineTo(padEnd.x, padEnd.y);
+    context.setLineDash([5, 8]);
+    context.strokeStyle = "rgba(104,80,49,.55)";
+    context.lineWidth = 1.2;
+    context.stroke();
+    context.setLineDash([]);
+  }
+
+  for (const obstacle of options.scenario.obstacles) {
+    if (obstacle.kind === "circle") {
+      const center = map(obstacle.center);
+      const active = obstacle.id === options.incidentObstacleId;
+      context.beginPath();
+      context.arc(center.x, center.y, obstacle.radiusM * scale, 0, Math.PI * 2);
+      context.fillStyle = active ? "#c75143" : "#52674b";
+      context.fill();
+      context.strokeStyle = active ? "#fff1df" : "#31452f";
+      context.lineWidth = active ? 4 : 2;
+      context.stroke();
+      context.beginPath();
+      context.arc(
+        center.x,
+        center.y,
+        Math.max(2, obstacle.radiusM * scale * 0.26),
+        0,
+        Math.PI * 2,
+      );
+      context.fillStyle = "#d8c5a0";
+      context.fill();
+    } else {
+      polygon(obstacle.points, "#52674b", "#31452f");
+    }
+  }
+
+  if (options.ghostOn && !options.scenario.tutorial) {
+    polyline(options.ghost.setup, "rgba(39,112,122,.52)", 4, [10, 8]);
+    polyline(options.ghost.backing, "rgba(39,112,122,.82)", 5, [11, 7]);
+    if (options.replannedGhost) {
+      polyline(
+        options.ghost.backing,
+        "rgba(39,112,122,.22)",
+        3,
+        [5, 9],
+      );
+      polyline(
+        options.replannedGhost.backing,
+        "rgba(227,118,57,.95)",
+        5,
+        [11, 7],
+      );
+    }
+  }
+
+  const frameLimit =
+    options.replayIndex === null
+      ? options.actualFrames.length
+      : Math.min(options.actualFrames.length, options.replayIndex + 1);
+  const actualStride = Math.max(2, Math.ceil(frameLimit / 800));
+  const actualPath = options.actualFrames
+    .slice(0, frameLimit)
+    .filter((_, index) => index % actualStride === 0)
+    .map((frame) => getTrailerAxlePoint(frame.state, options.config));
+  polyline(actualPath, "rgba(31,38,33,.35)", 2);
+
+  if (options.predictionOn) {
+    const predictionDirection =
+      options.direction === 0 ? options.lastDirection : options.direction;
+    const samples = simulateFutureTrajectory(
+      options.state,
+      {
+        steeringWheelDeg: options.steeringWheelDeg,
+        speedMps: predictionDirection * DEFAULT_CREEP_SPEED_MPS,
+      },
+      {
+        durationSeconds: 3.2,
+        sampleIntervalSeconds: 0.18,
+        config: options.config,
+      },
+    );
+    polyline(
+      samples.map((sample) => sample.trailerAxle),
+      "#db6f36",
+      3.5,
+      [3, 7],
+    );
+  }
+
+  if (!options.scenario.tutorial) {
+    const target = options.scenario.targetPose;
+    const trailer = options.config.trailer;
+    const targetPolygon = transformPolygon(
+      [
+        { x: trailer.axleToBodyFrontM, y: trailer.bodyWidthM / 2 },
+        { x: -trailer.axleToBodyRearM, y: trailer.bodyWidthM / 2 },
+        { x: -trailer.axleToBodyRearM, y: -trailer.bodyWidthM / 2 },
+        { x: trailer.axleToBodyFrontM, y: -trailer.bodyWidthM / 2 },
+      ],
+      target,
+    );
+    context.setLineDash([5, 5]);
+    polygon(
+      targetPolygon,
+      "rgba(255,255,255,.12)",
+      "rgba(255,255,255,.88)",
+      2,
+    );
+    context.setLineDash([]);
+  }
+
+  const bodies = getRigBodyPolygons(options.state, options.config);
+  polygon(bodies.truck, "#34483d", "#17261f", 2);
+  polygon(bodies.trailer, "#d97a43", "#5e3427", 2);
+
+  const truckPose: Pose = {
+    position: options.state.truckRearAxle,
+    headingRad: options.state.truckHeadingRad,
+  };
+  const cabLineA = localPointToWorld(
+    {
+      x: options.config.truck.wheelbaseM * 0.58,
+      y: options.config.truck.bodyWidthM / 2,
+    },
+    truckPose,
+  );
+  const cabLineB = localPointToWorld(
+    {
+      x: options.config.truck.wheelbaseM * 0.58,
+      y: -options.config.truck.bodyWidthM / 2,
+    },
+    truckPose,
+  );
+  polyline([cabLineA, cabLineB], "rgba(238,239,221,.7)", 2);
+
+  const trailerAxle = getTrailerAxlePoint(options.state, options.config);
+  const trailerPose: Pose = {
+    position: trailerAxle,
+    headingRad: options.state.trailerHeadingRad,
+  };
+  const axleA = localPointToWorld(
+    { x: 0, y: options.config.trailer.bodyWidthM / 2 + 0.13 },
+    trailerPose,
+  );
+  const axleB = localPointToWorld(
+    { x: 0, y: -options.config.trailer.bodyWidthM / 2 - 0.13 },
+    trailerPose,
+  );
+  polyline([axleA, axleB], "#202621", 5);
+
+  const hitch = getHitchPoint(options.state, options.config);
+  const hitchMapped = map(hitch);
+  context.beginPath();
+  context.arc(hitchMapped.x, hitchMapped.y, 4.2, 0, Math.PI * 2);
+  context.fillStyle = "#f4e7ca";
+  context.fill();
+  context.strokeStyle = "#202621";
+  context.lineWidth = 1.5;
+  context.stroke();
+
+  if (options.recoveryActive && options.recoveryPath.length > 1) {
+    polyline(options.recoveryPath, "rgba(216,105,49,.92)", 4, [8, 7]);
+    if (options.recoveryCheckpoint) {
+      const checkpoint = map(options.recoveryCheckpoint);
+      context.beginPath();
+      context.arc(checkpoint.x, checkpoint.y, 7, 0, Math.PI * 2);
+      context.fillStyle = "#f4e7ca";
+      context.fill();
+      context.strokeStyle = "#d86931";
+      context.lineWidth = 3;
+      context.stroke();
+    }
+  }
+
+  const setup = map(options.scenario.setupRearAxle);
+  context.beginPath();
+  context.arc(setup.x, setup.y, 10, 0, Math.PI * 2);
+  context.fillStyle = "rgba(238,181,64,.2)";
+  context.fill();
+  context.strokeStyle = "#d89a22";
+  context.lineWidth = 2;
+  context.stroke();
+
+  context.fillStyle = "rgba(25,34,28,.74)";
+  context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  context.fillText(
+    options.scenario.tutorial ? "OPEN PRACTICE AREA" : "SETUP",
+    setup.x + 14,
+    setup.y - 9,
+  );
+}
+
+function Modal({
+  title,
+  eyebrow,
+  children,
+  onClose,
+  wide = false,
+}: {
+  title: string;
+  eyebrow?: string;
+  children: React.ReactNode;
+  onClose?: () => void;
+  wide?: boolean;
+}) {
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section
+        className={`modal-card${wide ? " modal-card-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div className="modal-heading">
+          <div>
+            {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
+            <h2>{title}</h2>
+          </div>
+          {onClose ? (
+            <button
+              className="icon-button"
+              type="button"
+              onClick={onClose}
+              aria-label="Close dialog"
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+        {children}
+      </section>
+    </div>
+  );
+}
+
+export function BackingCoachApp() {
+  const [difficulty, setDifficulty] = useState<Difficulty>("learn");
+  const [side, setSide] = useState<BackingSide>("driver");
+  const [mode, setMode] = useState<TrainingMode>("guided");
+  const [ghostOn, setGhostOn] = useState(true);
+  const [predictionOn, setPredictionOn] = useState(true);
+  const [cuesOn, setCuesOn] = useState(true);
+  const [soundOn, setSoundOn] = useState(false);
+  const [useCustomRig, setUseCustomRig] = useState(false);
+  const [rigUseCustomDraft, setRigUseCustomDraft] = useState(false);
+  const [customRig, setCustomRig] = useState<RigForm>(DEFAULT_RIG_FORM);
+  const [rigDraft, setRigDraft] = useState<RigForm>(DEFAULT_RIG_FORM);
+  const [history, setHistory] = useState<AttemptSummary[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [activePanel, setActivePanel] = useState<Panel | null>(null);
+  const [tutorialActive, setTutorialActive] = useState(false);
+  const [tutorialStep, setTutorialStep] = useState(0);
+  const [wheelDeg, setWheelDeg] = useState(0);
+  const [lastGrip, setLastGrip] = useState<GripPosition>(null);
+  const [regripHint, setRegripHint] = useState(false);
+  const [direction, setDirection] = useState<-1 | 0 | 1>(0);
+  const [lastDirection, setLastDirection] = useState<-1 | 1>(1);
+  const [hasReversed, setHasReversed] = useState(false);
+  const [rigState, setRigState] = useState<RigState>(() =>
+    createRigState({ x: 10, y: 14 }, 0, 0),
+  );
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [pullUps, setPullUps] = useState(0);
+  const [collisions, setCollisions] = useState(0);
+  const [assisted, setAssisted] = useState(false);
+  const [incident, setIncident] = useState<Incident | null>(null);
+  const [recoveryActive, setRecoveryActive] = useState(false);
+  const [recoveryPlan, setRecoveryPlan] = useState<RecoveryPlan | null>(null);
+  const [recoverySampleIndex, setRecoverySampleIndex] = useState(0);
+  const [replannedFrom, setReplannedFrom] = useState<RigState | null>(null);
+  const [result, setResult] = useState<AttemptSummary | null>(null);
+  const [attemptCompleted, setAttemptCompleted] = useState(false);
+  const [replaying, setReplaying] = useState(false);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [announcement, setAnnouncement] = useState(
+    "Backing Coach is ready.",
+  );
+  const [visualTick, setVisualTick] = useState(0);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const wheelDegRef = useRef(0);
+  const rigStateRef = useRef(rigState);
+  const directionRef = useRef<-1 | 0 | 1>(0);
+  const lastDirectionRef = useRef<-1 | 1>(1);
+  const speedRef = useRef(0);
+  const elapsedRef = useRef(0);
+  const keysRef = useRef(new Set<string>());
+  const framesRef = useRef<AttemptFrame[]>([]);
+  const lastFrameTimeRef = useRef(0);
+  const maximumHitchAngleRef = useRef(0);
+  const minimumClearanceRef = useRef(Number.POSITIVE_INFINITY);
+  const collisionsRef = useRef(0);
+  const pullUpsRef = useRef(0);
+  const hasReversedRef = useRef(false);
+  const forwardEpisodeDistanceRef = useRef(0);
+  const forwardEpisodeCountedRef = useRef(false);
+  const motionBeganRef = useRef(false);
+  const recoveryRef = useRef(false);
+  const recoveryPlanRef = useRef<RecoveryPlan | null>(null);
+  const recoverySampleIndexRef = useRef(0);
+  const attemptCompletedRef = useRef(false);
+  const blockedRef = useRef(false);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const soundOnRef = useRef(false);
+  const tutorialMaxAngleRef = useRef(0);
+  const tutorialOriginRef = useRef<Point>({ x: 15, y: 14 });
+  const dragRef = useRef<{
+    lastAngle: number;
+    accumulated: number;
+    pointerId: number;
+  } | null>(null);
+
+  const rigConfig = useMemo(
+    () => makeRigConfig(useCustomRig, customRig),
+    [customRig, useCustomRig],
+  );
+  const rigName = useCustomRig
+    ? customRig.name || "Custom rig"
+    : "2017 F-150 + 2021 Expedition 2.0";
+  const scenario = useMemo(
+    () => makeScenario(difficulty, side, tutorialActive),
+    [difficulty, side, tutorialActive],
+  );
+  const ghostPath = useMemo(
+    () => makeGhostPath(scenario, rigConfig),
+    [rigConfig, scenario],
+  );
+  const replannedGhost = useMemo(
+    () =>
+      replannedFrom
+        ? makeGhostPath(scenario, rigConfig, replannedFrom)
+        : null,
+    [replannedFrom, rigConfig, scenario],
+  );
+
+  const stopMotion = useCallback(() => {
+    keysRef.current.clear();
+    directionRef.current = 0;
+    speedRef.current = 0;
+    setDirection(0);
+  }, []);
+
+  useEffect(() => {
+    soundOnRef.current = soundOn;
+  }, [soundOn]);
+
+  useEffect(() => {
+    recoveryRef.current = recoveryActive;
+  }, [recoveryActive]);
+
+  useEffect(() => {
+    const blocked = Boolean(
+      activePanel || incident || replaying || attemptCompleted,
+    );
+    blockedRef.current = blocked;
+    if (blocked) stopMotion();
+  }, [activePanel, attemptCompleted, incident, replaying, stopMotion]);
+
+  const playTone = useCallback(
+    (frequency: number, duration = 0.12, delay = 0) => {
+      if (!soundOnRef.current) return;
+      try {
+        const AudioContextClass =
+          window.AudioContext ||
+          (
+            window as typeof window & {
+              webkitAudioContext?: typeof AudioContext;
+            }
+          ).webkitAudioContext;
+        if (!AudioContextClass) return;
+        const context =
+          audioContextRef.current ?? new AudioContextClass();
+        audioContextRef.current = context;
+        void context.resume();
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const start = context.currentTime + delay;
+        oscillator.type = "sine";
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.08, start + 0.018);
+        gain.gain.exponentialRampToValueAtTime(
+          0.0001,
+          start + duration,
+        );
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(start);
+        oscillator.stop(start + duration + 0.02);
+      } catch {
+        // Sound is optional; visual feedback remains authoritative.
+      }
+    },
+    [],
+  );
+
+  const restartAttempt = useCallback(() => {
+    stopMotion();
+    const initial = scenario.startState;
+    rigStateRef.current = initial;
+    setRigState(initial);
+    wheelDegRef.current = 0;
+    setWheelDeg(0);
+    lastDirectionRef.current = 1;
+    setLastDirection(1);
+    elapsedRef.current = 0;
+    setElapsedSeconds(0);
+    framesRef.current = [
+      {
+        timeSeconds: 0,
+        state: initial,
+        steeringWheelDeg: 0,
+        direction: 0,
+      },
+    ];
+    lastFrameTimeRef.current = 0;
+    maximumHitchAngleRef.current = 0;
+    minimumClearanceRef.current = Number.POSITIVE_INFINITY;
+    collisionsRef.current = 0;
+    pullUpsRef.current = 0;
+    hasReversedRef.current = false;
+    setHasReversed(false);
+    forwardEpisodeDistanceRef.current = 0;
+    forwardEpisodeCountedRef.current = false;
+    motionBeganRef.current = false;
+    tutorialMaxAngleRef.current = 0;
+    tutorialOriginRef.current = { ...initial.truckRearAxle };
+    setPullUps(0);
+    setCollisions(0);
+    setAssisted(false);
+    setIncident(null);
+    setRecoveryActive(false);
+    recoveryPlanRef.current = null;
+    setRecoveryPlan(null);
+    recoverySampleIndexRef.current = 0;
+    setRecoverySampleIndex(0);
+    setReplannedFrom(null);
+    setResult(null);
+    attemptCompletedRef.current = false;
+    setAttemptCompleted(false);
+    setReplaying(false);
+    setReplayPlaying(false);
+    setReplayIndex(0);
+    if (tutorialActive) setTutorialStep(0);
+    setAnnouncement(
+      tutorialActive
+        ? "Tutorial started in the open practice area."
+        : "New campsite attempt started.",
+    );
+  }, [scenario.startState, stopMotion, tutorialActive]);
+
+  useEffect(() => {
+    let saved: SavedSettings | null = null;
+    let savedHistory: AttemptSummary[] = [];
+    let welcomeSeen = false;
+    try {
+      saved = sanitizeSettings(
+        safeParse<unknown>(
+          window.localStorage.getItem(SETTINGS_KEY),
+          null,
+        ),
+      );
+      savedHistory = sanitizeHistory(
+        safeParse<unknown>(
+          window.localStorage.getItem(HISTORY_KEY),
+          [],
+        ),
+      );
+      welcomeSeen = Boolean(window.localStorage.getItem(WELCOME_KEY));
+    } catch {
+      setAnnouncement(
+        "Browser storage is unavailable; this session will still work.",
+      );
+    }
+    if (saved) {
+      setDifficulty(saved.difficulty);
+      setSide(saved.side);
+      setMode(saved.mode);
+      setGhostOn(saved.ghostOn);
+      setPredictionOn(saved.predictionOn);
+      setCuesOn(saved.cuesOn);
+      setSoundOn(saved.soundOn);
+      setUseCustomRig(saved.useCustomRig);
+      setCustomRig(saved.customRig);
+      setRigDraft(saved.customRig);
+    }
+    setHistory(savedHistory);
+    setHistoryLoaded(true);
+    setSettingsLoaded(true);
+    if (!welcomeSeen) {
+      setActivePanel("welcome");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const settings: SavedSettings = {
+      difficulty,
+      side,
+      mode,
+      ghostOn,
+      predictionOn,
+      cuesOn,
+      soundOn,
+      useCustomRig,
+      customRig,
+    };
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // A private browser can reject storage; the simulator still works.
+    }
+  }, [
+    cuesOn,
+    customRig,
+    difficulty,
+    ghostOn,
+    mode,
+    predictionOn,
+    settingsLoaded,
+    side,
+    soundOn,
+    useCustomRig,
+  ]);
+
+  useEffect(() => {
+    if (!historyLoaded) return;
+    try {
+      window.localStorage.setItem(
+        HISTORY_KEY,
+        JSON.stringify(history.slice(0, MAX_HISTORY)),
+      );
+    } catch {
+      setAnnouncement(
+        "Practice history could not be saved in this browser.",
+      );
+    }
+  }, [history, historyLoaded]);
+
+  useEffect(() => {
+    restartAttempt();
+  }, [difficulty, side, rigConfig, tutorialActive, restartAttempt]);
+
+  useEffect(() => {
+    const updateDirectionFromKeys = () => {
+      if (blockedRef.current) {
+        stopMotion();
+        return;
+      }
+      const forward = keysRef.current.has("KeyW");
+      const reverse = keysRef.current.has("KeyS");
+      const next: -1 | 0 | 1 =
+        forward === reverse ? 0 : forward ? 1 : -1;
+      directionRef.current = next;
+      if (next === 0) speedRef.current = 0;
+      setDirection(next);
+      if (next !== 0) {
+        lastDirectionRef.current = next;
+        setLastDirection(next);
+        motionBeganRef.current = true;
+      }
+    };
+    const isTyping = (target: EventTarget | null) => {
+      const element = target as HTMLElement | null;
+      return Boolean(
+        element?.closest("input, textarea, select, [contenteditable='true']"),
+      );
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTyping(event.target)) return;
+      if (event.code === "KeyW" || event.code === "KeyS") {
+        event.preventDefault();
+        keysRef.current.add(event.code);
+        updateDirectionFromKeys();
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === "KeyW" || event.code === "KeyS") {
+        event.preventDefault();
+        keysRef.current.delete(event.code);
+        updateDirectionFromKeys();
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) stopMotion();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", stopMotion);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", stopMotion);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [stopMotion]);
+
+  useEffect(() => {
+    let animationFrame = 0;
+    let lastTime = performance.now();
+    let lastUiUpdate = lastTime;
+    let simulatorDirty = false;
+    const moveToward = (current: number, target: number, amount: number) =>
+      current < target
+        ? Math.min(target, current + amount)
+        : Math.max(target, current - amount);
+
+    const tick = (now: number) => {
+      const deltaSeconds = Math.min(0.08, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      if (!blockedRef.current) {
+        const targetSpeed =
+          directionRef.current * DEFAULT_CREEP_SPEED_MPS;
+        const rate =
+          targetSpeed === 0 || Math.sign(targetSpeed) !== Math.sign(speedRef.current)
+            ? 3.2
+            : 1.25;
+        speedRef.current = moveToward(
+          speedRef.current,
+          targetSpeed,
+          rate * deltaSeconds,
+        );
+
+        if (Math.abs(speedRef.current) > 0.002) {
+          const previous = rigStateRef.current;
+          const next = advanceRig(
+            previous,
+            {
+              steeringWheelDeg: wheelDegRef.current,
+              speedMps: speedRef.current,
+            },
+            deltaSeconds,
+            rigConfig,
+          );
+          const nextCollisions = getRigCollisions(
+            next,
+            scenario.obstacles,
+            rigConfig,
+          );
+          const articulationDeg = Math.abs(
+            radiansToDegrees(getArticulationAngleRad(next)),
+          );
+          const selfCollision = rigSelfIntersects(next, rigConfig);
+          const critical =
+            articulationDeg >= rigConfig.articulation.criticalAngleDeg;
+
+          if (nextCollisions.length > 0 || selfCollision || critical) {
+            stopMotion();
+            if (nextCollisions.length > 0 || selfCollision) {
+              collisionsRef.current += 1;
+              setCollisions(collisionsRef.current);
+              const obstacleId =
+                nextCollisions[0]?.obstacleId ??
+                (selfCollision ? "truck-and-trailer" : undefined);
+              setIncident({
+                type: "collision",
+                title: "Contact—motion paused",
+                detail:
+                  "The rig stopped at the last safe position. Recover away from contact, rewind, or restart.",
+                obstacleId,
+              });
+              setAnnouncement("Contact detected. Motion paused.");
+              playTone(170, 0.18);
+            } else {
+              setIncident({
+                type: "jackknife",
+                title: "Hitch angle too sharp",
+                detail:
+                  "The rig reached the training limit. A guided recovery can unwind it with real forward and reverse moves.",
+              });
+              setAnnouncement("Jackknife limit reached. Motion paused.");
+              playTone(220, 0.15);
+            }
+          } else {
+            rigStateRef.current = next;
+            simulatorDirty = true;
+            elapsedRef.current += deltaSeconds;
+            maximumHitchAngleRef.current = Math.max(
+              maximumHitchAngleRef.current,
+              articulationDeg,
+            );
+            tutorialMaxAngleRef.current = Math.max(
+              tutorialMaxAngleRef.current,
+              articulationDeg,
+            );
+            const clearance = getMinimumRigClearanceM(
+              next,
+              scenario.obstacles,
+              rigConfig,
+            );
+            minimumClearanceRef.current = Math.min(
+              minimumClearanceRef.current,
+              clearance,
+            );
+
+            if (speedRef.current < -0.05) {
+              if (!hasReversedRef.current) {
+                hasReversedRef.current = true;
+                setHasReversed(true);
+              }
+              forwardEpisodeDistanceRef.current = 0;
+              forwardEpisodeCountedRef.current = false;
+            } else if (speedRef.current > 0.05 && hasReversedRef.current) {
+              forwardEpisodeDistanceRef.current +=
+                speedRef.current * deltaSeconds;
+              if (
+                !forwardEpisodeCountedRef.current &&
+                forwardEpisodeDistanceRef.current >= 0.25
+              ) {
+                forwardEpisodeCountedRef.current = true;
+                pullUpsRef.current += 1;
+                setPullUps(pullUpsRef.current);
+              }
+            }
+
+            if (
+              elapsedRef.current - lastFrameTimeRef.current >= 0.05
+            ) {
+              framesRef.current.push({
+                timeSeconds: elapsedRef.current,
+                state: next,
+                steeringWheelDeg: wheelDegRef.current,
+                direction: directionRef.current,
+              });
+              if (framesRef.current.length > 12000) {
+                framesRef.current.splice(0, 1000);
+              }
+              lastFrameTimeRef.current = elapsedRef.current;
+            }
+
+            if (tutorialActive) {
+              if (
+                tutorialStep === 1 &&
+                directionRef.current === -1 &&
+                Math.hypot(
+                  next.truckRearAxle.x - tutorialOriginRef.current.x,
+                  next.truckRearAxle.y - tutorialOriginRef.current.y,
+                ) >= 0.9
+              ) {
+                setTutorialStep(2);
+                setAnnouncement(
+                  "Straight backing complete. Now create trailer angle.",
+                );
+              } else if (
+                tutorialStep === 2 &&
+                articulationDeg >= 9
+              ) {
+                setTutorialStep(3);
+                setAnnouncement(
+                  "Trailer angle created. Re-grip at the top and chase it.",
+                );
+              } else if (
+                tutorialStep === 3 &&
+                tutorialMaxAngleRef.current >= 9 &&
+                articulationDeg <= 4
+              ) {
+                stopMotion();
+                setActivePanel("tutorialDone");
+                setAnnouncement("Fundamentals tutorial complete.");
+                playTone(520, 0.1);
+                playTone(720, 0.14, 0.1);
+              }
+            }
+
+            const activeRecoveryPlan = recoveryPlanRef.current;
+            if (recoveryRef.current && activeRecoveryPlan) {
+              const samples = activeRecoveryPlan.samples;
+              const currentIndex = recoverySampleIndexRef.current;
+              let closestIndex = currentIndex;
+              let closestCost = Number.POSITIVE_INFINITY;
+              const searchEnd = Math.min(samples.length - 1, currentIndex + 48);
+              for (let index = currentIndex; index <= searchEnd; index += 1) {
+                const sampleState = samples[index].state;
+                const distance = Math.hypot(
+                  sampleState.truckRearAxle.x - next.truckRearAxle.x,
+                  sampleState.truckRearAxle.y - next.truckRearAxle.y,
+                );
+                const truckHeading = Math.abs(
+                  normalizeAngle(
+                    sampleState.truckHeadingRad - next.truckHeadingRad,
+                  ),
+                );
+                const trailerHeading = Math.abs(
+                  normalizeAngle(
+                    sampleState.trailerHeadingRad - next.trailerHeadingRad,
+                  ),
+                );
+                const cost =
+                  distance + truckHeading * 0.7 + trailerHeading * 0.55;
+                if (cost < closestCost) {
+                  closestCost = cost;
+                  closestIndex = index;
+                }
+              }
+              if (
+                closestIndex > currentIndex &&
+                closestCost < 1.25
+              ) {
+                recoverySampleIndexRef.current = closestIndex;
+                setRecoverySampleIndex(closestIndex);
+              }
+
+              const placement = computeTrailerPlacementError(
+                next,
+                activeRecoveryPlan.targetTrailerAxlePose,
+                rigConfig,
+              );
+              const recoveryComplete =
+                placement.distanceM <=
+                  activeRecoveryPlan.goalTolerance.positionM * 1.35 &&
+                Math.abs(placement.headingRad) <=
+                  activeRecoveryPlan.goalTolerance.headingRad * 1.35 &&
+                articulationDeg <=
+                  radiansToDegrees(
+                    activeRecoveryPlan.goalTolerance.finalArticulationRad,
+                  );
+              if (recoveryComplete) {
+                stopMotion();
+                recoveryRef.current = false;
+                setRecoveryActive(false);
+                recoveryPlanRef.current = null;
+                setRecoveryPlan(null);
+                setReplannedFrom(next);
+                setAnnouncement(
+                  "Reset established. A new backing guide now begins here.",
+                );
+              }
+            }
+          }
+        }
+      } else {
+        speedRef.current = 0;
+      }
+
+      if (simulatorDirty && now - lastUiUpdate >= 40) {
+        setRigState(rigStateRef.current);
+        setElapsedSeconds(elapsedRef.current);
+        setVisualTick((value) => value + 1);
+        lastUiUpdate = now;
+        simulatorDirty = false;
+      }
+      animationFrame = window.requestAnimationFrame(tick);
+    };
+    animationFrame = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(animationFrame);
+  }, [
+    playTone,
+    rigConfig,
+    scenario,
+    stopMotion,
+    tutorialActive,
+    tutorialStep,
+  ]);
+
+  useEffect(() => {
+    if (!replaying || !replayPlaying) return;
+    const timer = window.setInterval(() => {
+      setReplayIndex((current) => {
+        if (current >= framesRef.current.length - 1) {
+          setReplayPlaying(false);
+          return current;
+        }
+        return Math.min(framesRef.current.length - 1, current + 2);
+      });
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [replayPlaying, replaying]);
+
+  const displayedFrame =
+    replaying && framesRef.current.length > 0
+      ? framesRef.current[
+          Math.min(replayIndex, framesRef.current.length - 1)
+        ]
+      : null;
+  const displayedState = displayedFrame?.state ?? rigState;
+  const displayedWheel = displayedFrame?.steeringWheelDeg ?? wheelDeg;
+  const recoveryControlIndex = recoveryPlan
+    ? Math.max(
+        0,
+        recoveryPlan.samples[
+          Math.min(
+            recoveryPlan.samples.length - 1,
+            recoverySampleIndex + 1,
+          )
+        ]?.controlIndex ?? 0,
+      )
+    : 0;
+  const recoveryControl =
+    recoveryPlan?.controls[
+      Math.min(recoveryControlIndex, recoveryPlan.controls.length - 1)
+    ];
+  const recoveryPath = useMemo(
+    () =>
+      recoveryPlan
+        ? recoveryPlan.samples
+            .slice(recoverySampleIndex)
+            .map((sample) => sample.trailerAxle)
+        : [],
+    [recoveryPlan, recoverySampleIndex],
+  );
+  const recoveryCheckpoint = useMemo(
+    () =>
+      recoveryControl
+        ? recoveryPlan?.samples[recoveryControl.endSampleIndex]?.trailerAxle
+        : undefined,
+    [recoveryControl, recoveryPlan],
+  );
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    drawSimulator(canvas, {
+      state: displayedState,
+      scenario,
+      config: rigConfig,
+      steeringWheelDeg: displayedWheel,
+      direction,
+      lastDirection,
+      ghostOn,
+      predictionOn: predictionOn && !replaying,
+      ghost: ghostPath,
+      replannedGhost,
+      actualFrames: framesRef.current,
+      replayIndex: replaying ? replayIndex : null,
+      incidentObstacleId: incident?.obstacleId,
+      recoveryActive,
+      recoveryPath,
+      recoveryCheckpoint,
+    });
+  }, [
+    direction,
+    displayedState,
+    displayedWheel,
+    ghostOn,
+    ghostPath,
+    incident?.obstacleId,
+    lastDirection,
+    predictionOn,
+    recoveryActive,
+    recoveryCheckpoint,
+    recoveryPath,
+    replayIndex,
+    replaying,
+    replannedGhost,
+    rigConfig,
+    scenario,
+    visualTick,
+  ]);
+
+  useEffect(() => {
+    const onResize = () => setVisualTick((value) => value + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const setWheel = useCallback(
+    (next: number) => {
+      const maximum = maximumSteeringWheelAngleDeg(rigConfig.steering);
+      const clamped = clamp(next, -maximum, maximum);
+      wheelDegRef.current = clamped;
+      setWheelDeg(clamped);
+      if (tutorialActive && tutorialStep === 0 && Math.abs(clamped) >= 36) {
+        setTutorialStep(1);
+        tutorialOriginRef.current = {
+          ...rigStateRef.current.truckRearAxle,
+        };
+        setAnnouncement(
+          "Good grip. Center the wheel, then hold S to back straight.",
+        );
+      }
+    },
+    [rigConfig.steering, tutorialActive, tutorialStep],
+  );
+
+  const onWheelPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (blockedRef.current) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - (rect.left + rect.width / 2);
+    const y = rect.top + rect.height / 2 - event.clientY;
+    if (Math.hypot(x, y) < rect.width * 0.19) return;
+    const angle = Math.atan2(y, x);
+    const position: GripPosition =
+      event.clientY > rect.top + rect.height * 0.62
+        ? "bottom"
+        : event.clientY < rect.top + rect.height * 0.38
+          ? "top"
+          : "side";
+    setLastGrip(position);
+    setRegripHint(false);
+    dragRef.current = {
+      lastAngle: angle,
+      accumulated: 0,
+      pointerId: event.pointerId,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onWheelPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - (rect.left + rect.width / 2);
+    const y = rect.top + rect.height / 2 - event.clientY;
+    if (Math.hypot(x, y) < rect.width * 0.19) return;
+    const angle = Math.atan2(y, x);
+    let delta = angle - drag.lastAngle;
+    if (delta > Math.PI) delta -= Math.PI * 2;
+    if (delta < -Math.PI) delta += Math.PI * 2;
+    const deltaDeg = radiansToDegrees(delta);
+    const remaining = Math.max(0, 155 - Math.abs(drag.accumulated));
+    const applied =
+      Math.abs(deltaDeg) > remaining
+        ? Math.sign(deltaDeg) * remaining
+        : deltaDeg;
+    drag.accumulated += applied;
+    drag.lastAngle = angle;
+    if (remaining <= 0.5 || Math.abs(drag.accumulated) >= 154.5) {
+      setRegripHint(true);
+    }
+    setWheel(wheelDegRef.current + applied);
+  };
+
+  const releaseWheel = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === event.pointerId) {
+      dragRef.current = null;
+      setRegripHint(false);
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture may already have been released by the browser.
+      }
+    }
+  };
+
+  const toggleAid = (
+    setter: React.Dispatch<React.SetStateAction<boolean>>,
+    current: boolean,
+  ) => {
+    if (!current && motionBeganRef.current) setAssisted(true);
+    setter(!current);
+  };
+
+  const changeMode = (next: TrainingMode) => {
+    if (next === mode) return;
+    if (motionBeganRef.current) setAssisted(true);
+    setMode(next);
+    if (next === "unassisted") {
+      setGhostOn(false);
+      setPredictionOn(false);
+      setCuesOn(false);
+    } else {
+      setGhostOn(true);
+      setPredictionOn(true);
+      setCuesOn(true);
+    }
+  };
+
+  const guideRecovery = () => {
+    stopMotion();
+    const resetState = createRigState(scenario.setupRearAxle, 0, 0);
+    const targetTrailerPose = getTrailerPose(resetState, rigConfig);
+    const plan = planRecovery(
+      rigStateRef.current,
+      targetTrailerPose,
+      {
+        config: rigConfig,
+        obstacles: scenario.obstacles,
+        bounds: {
+          minX: WORLD.minX,
+          maxX: WORLD.maxX,
+          minY: WORLD.minY,
+          maxY: WORLD.maxY,
+        },
+        maxMilliseconds: 350,
+        maxNodes: 20_000,
+        goalTruckHeadingRad: 0,
+        allowUnsafeStartEscape: true,
+      },
+    );
+    if (!plan.ok) {
+      setIncident((current) => ({
+        type: current?.type ?? "collision",
+        title: "No safe recovery guide found",
+        detail: `${plan.message} Rewind to the last safe state or restart the attempt.`,
+        obstacleId: current?.obstacleId,
+      }));
+      setAnnouncement("No safe recovery guide was found. Rewind or restart.");
+      return;
+    }
+    if (plan.controls.length === 0) {
+      setIncident(null);
+      setReplannedFrom(rigStateRef.current);
+      setAssisted(true);
+      setAnnouncement(
+        "The rig is already reset. A new backing guide begins here.",
+      );
+      return;
+    }
+    recoveryPlanRef.current = plan;
+    setRecoveryPlan(plan);
+    recoverySampleIndexRef.current = 0;
+    setRecoverySampleIndex(0);
+    recoveryRef.current = true;
+    setAssisted(true);
+    setRecoveryActive(true);
+    setCuesOn(true);
+    setGhostOn(true);
+    setIncident(null);
+    setAnnouncement(
+      `Recovery guide active with ${plan.controls.length} real driving steps.`,
+    );
+  };
+
+  const rewindAttempt = () => {
+    stopMotion();
+    const targetTime = Math.max(0, elapsedRef.current - 3);
+    let index = framesRef.current.findLastIndex(
+      (frame) =>
+        frame.timeSeconds <= targetTime &&
+        Math.abs(
+          radiansToDegrees(getArticulationAngleRad(frame.state)),
+        ) <
+          rigConfig.articulation.criticalAngleDeg - 4,
+    );
+    if (index < 0) index = 0;
+    const frame = framesRef.current[index];
+    if (!frame) return;
+    framesRef.current = framesRef.current.slice(0, index + 1);
+    const hadReversed = framesRef.current.some(
+      (savedFrame) => savedFrame.direction === -1,
+    );
+    hasReversedRef.current = hadReversed;
+    setHasReversed(hadReversed);
+    rigStateRef.current = frame.state;
+    setRigState(frame.state);
+    wheelDegRef.current = frame.steeringWheelDeg;
+    setWheelDeg(frame.steeringWheelDeg);
+    elapsedRef.current = frame.timeSeconds;
+    setElapsedSeconds(frame.timeSeconds);
+    setIncident(null);
+    recoveryRef.current = false;
+    setRecoveryActive(false);
+    recoveryPlanRef.current = null;
+    setRecoveryPlan(null);
+    recoverySampleIndexRef.current = 0;
+    setRecoverySampleIndex(0);
+    setAssisted(true);
+    setAnnouncement("Rewound to a safe position. This run is now Assisted.");
+  };
+
+  const finishAttempt = () => {
+    if (attemptCompletedRef.current) return;
+    attemptCompletedRef.current = true;
+    setAttemptCompleted(true);
+    stopMotion();
+    const scored = scoreAttempt(
+      rigStateRef.current,
+      scenario,
+      rigConfig,
+      {
+        minimumClearanceM: minimumClearanceRef.current,
+        maximumHitchAngleDeg: maximumHitchAngleRef.current,
+        pullUps: pullUpsRef.current,
+        collisions: collisionsRef.current,
+      },
+    );
+    const summary: AttemptSummary = {
+      id: `${Date.now()}-${Math.round(Math.random() * 100000)}`,
+      createdAt: new Date().toISOString(),
+      difficulty,
+      side,
+      mode,
+      rigName,
+      success: scored.success,
+      assisted,
+      score: scored.score,
+      alignmentDeg: scored.alignmentDeg,
+      positionErrorM: scored.positionErrorM,
+      minimumClearanceM: Number.isFinite(minimumClearanceRef.current)
+        ? minimumClearanceRef.current
+        : null,
+      maximumHitchAngleDeg: maximumHitchAngleRef.current,
+      pullUps: pullUpsRef.current,
+      collisions: collisionsRef.current,
+      elapsedSeconds: elapsedRef.current,
+    };
+    setResult(summary);
+    setHistory((current) => [summary, ...current].slice(0, MAX_HISTORY));
+    setActivePanel("results");
+    setAnnouncement(
+      summary.success
+        ? `Attempt complete with a score of ${summary.score}.`
+        : "Attempt reviewed. The trailer is not yet fully placed.",
+    );
+    if (summary.success) {
+      playTone(540, 0.1);
+      playTone(760, 0.16, 0.11);
+    }
+  };
+
+  const hitchAngleDeg = Math.abs(
+    radiansToDegrees(getArticulationAngleRad(displayedState)),
+  );
+  const roadWheelDeg = displayedWheel / rigConfig.steering.steeringRatio;
+  const currentClearance = getMinimumRigClearanceM(
+    displayedState,
+    scenario.obstacles,
+    rigConfig,
+  );
+  const steeringWheelLimit = Math.round(
+    maximumSteeringWheelAngleDeg(rigConfig.steering),
+  );
+  const steeringWheelMinimum = steeringWheelLimit * -1;
+  const risk =
+    hitchAngleDeg >= rigConfig.articulation.criticalAngleDeg
+      ? "Critical"
+      : hitchAngleDeg >= rigConfig.articulation.warningAngleDeg
+        ? "Caution"
+        : "Safe";
+  const setupReached =
+    Math.abs(
+      displayedState.truckRearAxle.x - scenario.setupRearAxle.x,
+    ) <= 1.2 &&
+    Math.abs(
+      displayedState.truckRearAxle.y - scenario.setupRearAxle.y,
+    ) <= 0.8;
+  const placementError = computeTrailerPlacementError(
+    displayedState,
+    scenario.targetPose,
+    rigConfig,
+  );
+  const readyToFinish =
+    !scenario.tutorial &&
+    trailerInsidePad(displayedState, scenario, rigConfig) &&
+    Math.abs(radiansToDegrees(placementError.headingRad)) <= 8 &&
+    direction === 0;
+
+  const phase = tutorialActive
+    ? `Tutorial ${tutorialStep + 1} of 4`
+    : recoveryActive
+      ? "Guided recovery"
+      : !hasReversed
+        ? setupReached
+          ? "Setup ready"
+          : "Set up the rig"
+        : readyToFinish
+          ? "Placement ready"
+          : hitchAngleDeg > 26
+            ? "Chase the trailer"
+            : setupReached
+              ? "Back into the pad"
+              : "Build the angle";
+
+  const cue = (() => {
+    if (!cuesOn && !tutorialActive) {
+      return "Coaching cues are off. Use the trailer path and hitch angle as your references.";
+    }
+    if (tutorialActive) {
+      return [
+        "Grab the wheel at the bottom or top and rotate it. Release to re-grip.",
+        "Center the wheel, then hold S. Releasing S stops the rig.",
+        "Grip the bottom, turn the wheel, and hold S to create trailer angle.",
+        "Re-grip at the top and chase the trailer until the hitch angle returns near zero.",
+      ][tutorialStep] ?? "Tutorial complete.";
+    }
+    if (recoveryActive) {
+      if (!recoveryControl || !recoveryPlan) {
+        return "Hold still while the recovery guide establishes the next safe move.";
+      }
+      const wheelTurns = Math.abs(
+        recoveryControl.steeringWheelDeg / 360,
+      );
+      const wheelInstruction =
+        wheelTurns < 0.06
+          ? "centre the wheel"
+          : `turn the wheel ${recoveryControl.steeringWheelDeg > 0 ? "left" : "right"} to ${wheelTurns.toFixed(1)} turns`;
+      return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then hold ${recoveryControl.gear === "forward" ? "W" : "S"}. Release when the next step appears.`;
+    }
+    if (!hasReversed) {
+      if (setupReached) {
+        return "Setup looks good. Release W, centre the wheel, then hold S to begin the back-in.";
+      }
+      return "Hold W and stop with the rear axle in the amber setup marker. Keep the wheel centred.";
+    }
+    if (hitchAngleDeg < 12) {
+      return `Grip the bottom and move your hand toward the ${scenario.side === "driver" ? "upper" : "lower"} campsite.`;
+    }
+    if (hitchAngleDeg > 28) {
+      return "Re-grip at the top and chase the trailer before the angle grows too sharp.";
+    }
+    return "Ease the wheel toward centre as the trailer enters the target corridor.";
+  })();
+
+  const bestForCurrent = history
+    .filter(
+      (item) =>
+        item.success &&
+        !item.assisted &&
+        item.collisions === 0 &&
+        item.difficulty === difficulty &&
+        item.side === side &&
+        item.mode === mode &&
+        item.rigName === rigName,
+    )
+    .sort((a, b) => b.score - a.score)[0];
+
+  const openRigPanel = () => {
+    stopMotion();
+    setRigDraft(customRig);
+    setRigUseCustomDraft(useCustomRig);
+    setActivePanel("rig");
+  };
+
+  const rememberWelcome = () => {
+    try {
+      window.localStorage.setItem(WELCOME_KEY, "seen");
+    } catch {
+      // The welcome can still be dismissed when storage is unavailable.
+    }
+  };
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <div className="brand-lockup">
+          <div className="brand-mark" aria-hidden="true">
+            BC
+          </div>
+          <div>
+            <p className="brand-name">Backing Coach</p>
+            <p className="brand-subtitle">
+              Practice the geometry before you reach the campsite.
+            </p>
+          </div>
+        </div>
+        <nav className="top-actions" aria-label="Application">
+          <button
+            className="quiet-button"
+            type="button"
+            onClick={() => {
+              stopMotion();
+              setTutorialActive(true);
+              setTutorialStep(0);
+              setActivePanel(null);
+            }}
+          >
+            Tutorial
+          </button>
+          <button
+            className="quiet-button"
+            type="button"
+            onClick={() => {
+              stopMotion();
+              setActivePanel("history");
+            }}
+          >
+            History
+          </button>
+          <button className="quiet-button" type="button" onClick={openRigPanel}>
+            Rig setup
+          </button>
+          <button
+            className="primary-button compact"
+            type="button"
+            onClick={restartAttempt}
+          >
+            New attempt
+          </button>
+        </nav>
+      </header>
+
+      <section className="setup-ribbon" aria-label="Practice setup">
+        <div className="segmented-control" aria-label="Training mode">
+          {(["guided", "unassisted"] as const).map((item) => (
+            <button
+              type="button"
+              key={item}
+              className={mode === item ? "active" : ""}
+              aria-pressed={mode === item}
+              onClick={() => changeMode(item)}
+            >
+              {item === "guided" ? "Guided" : "Unassisted"}
+            </button>
+          ))}
+        </div>
+        <div className="segmented-control" aria-label="Difficulty">
+          {(["learn", "practice", "challenge"] as const).map((item) => (
+            <button
+              type="button"
+              key={item}
+              className={difficulty === item ? "active" : ""}
+              aria-pressed={difficulty === item}
+              onClick={() => setDifficulty(item)}
+            >
+              {DIFFICULTY_LABELS[item]}
+            </button>
+          ))}
+        </div>
+        <button
+          className="mirror-button"
+          type="button"
+          onClick={() =>
+            setSide((current) =>
+              current === "driver" ? "passenger" : "driver",
+            )
+          }
+        >
+          <span aria-hidden="true">⇄</span>
+          {SIDE_LABELS[side]}
+        </button>
+        <div className="ribbon-spacer" />
+        <p className="rig-chip" title={rigName}>
+          <span aria-hidden="true">●</span> {rigName}
+        </p>
+      </section>
+
+      <section className="workspace">
+        <div className="simulator-card">
+          <div className="simulator-status">
+            <div>
+              <p className="eyebrow">{phase}</p>
+              <p className="status-copy">{cue}</p>
+            </div>
+            <div className="run-readouts" aria-label="Attempt status">
+              <span>{formatTime(elapsedSeconds)}</span>
+              <span>{pullUps} pull-up{pullUps === 1 ? "" : "s"}</span>
+              {collisions > 0 ? (
+                <span>{collisions} contact{collisions === 1 ? "" : "s"}</span>
+              ) : null}
+              {assisted ? <span className="assisted-badge">Assisted</span> : null}
+            </div>
+          </div>
+
+          <div className="canvas-wrap">
+            <canvas
+              ref={canvasRef}
+              className="world-canvas"
+              role="img"
+              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
+            />
+            <div className="canvas-legend" aria-hidden="true">
+              <span><i className="legend-line ghost" /> Ideal path</span>
+              <span><i className="legend-line prediction" /> Live prediction</span>
+              <span><i className="legend-line actual" /> Your path</span>
+            </div>
+            {readyToFinish && !replaying && !attemptCompleted ? (
+              <button
+                className="finish-floating"
+                type="button"
+                onClick={finishAttempt}
+              >
+                Trailer aligned · Finish attempt
+              </button>
+            ) : null}
+            {replaying ? (
+              <div className="replay-dock">
+                <button
+                  type="button"
+                  className="icon-button dark"
+                  onClick={() => setReplayPlaying((value) => !value)}
+                  aria-label={replayPlaying ? "Pause replay" : "Play replay"}
+                >
+                  {replayPlaying ? "Ⅱ" : "▶"}
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max={Math.max(0, framesRef.current.length - 1)}
+                  value={replayIndex}
+                  onChange={(event) =>
+                    setReplayIndex(Number(event.target.value))
+                  }
+                  aria-label="Replay position"
+                />
+                <button
+                  type="button"
+                  className="quiet-button dark"
+                  onClick={() => {
+                    setReplaying(false);
+                    setReplayPlaying(false);
+                    setActivePanel("results");
+                  }}
+                >
+                  Scorecard
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="simulator-footer">
+            <p>
+              Hold <kbd>W</kbd> to pull forward · Hold <kbd>S</kbd> to reverse ·
+              Release to stop
+            </p>
+            <button
+              className="text-button"
+              type="button"
+              disabled={tutorialActive || replaying || attemptCompleted}
+              onClick={finishAttempt}
+            >
+              End & review attempt
+            </button>
+          </div>
+
+          {incident ? (
+            <div className="incident-banner" role="alert">
+              <div>
+                <p className="eyebrow">
+                  {incident.type === "collision" ? "Contact" : "Hitch angle"}
+                </p>
+                <h3>{incident.title}</h3>
+                <p>{incident.detail}</p>
+              </div>
+              <div className="incident-actions">
+                <button
+                  className="primary-button"
+                  type="button"
+                  onClick={guideRecovery}
+                >
+                  Guide a recovery
+                </button>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={rewindAttempt}
+                >
+                  Rewind
+                </button>
+                <button
+                  className="quiet-button"
+                  type="button"
+                  onClick={restartAttempt}
+                >
+                  Restart
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <aside className="control-rail" aria-label="Driving controls">
+          <section className="control-card wheel-card">
+            <div className="card-heading-row">
+              <div>
+                <p className="eyebrow">Direct steering</p>
+                <h2>Grab the wheel</h2>
+              </div>
+              <button
+                className="text-button small"
+                type="button"
+                onClick={() => setWheel(0)}
+              >
+                Centre
+              </button>
+            </div>
+            <div
+              className="steering-wheel-hitbox"
+              role="slider"
+              tabIndex={0}
+              aria-label="Steering wheel"
+              aria-valuemin={steeringWheelMinimum}
+              aria-valuemax={steeringWheelLimit}
+              aria-valuenow={Math.round(wheelDeg)}
+              onPointerDown={onWheelPointerDown}
+              onPointerMove={onWheelPointerMove}
+              onPointerUp={releaseWheel}
+              onPointerCancel={releaseWheel}
+              onLostPointerCapture={() => {
+                dragRef.current = null;
+                setRegripHint(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  setWheel(wheelDegRef.current + 12);
+                } else if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  setWheel(wheelDegRef.current - 12);
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  setWheel(0);
+                }
+              }}
+            >
+              <div
+                className="steering-wheel"
+                style={{ transform: `rotate(${-wheelDeg}deg)` }}
+              >
+                <span className="wheel-hub" />
+                <span className="wheel-spoke spoke-one" />
+                <span className="wheel-spoke spoke-two" />
+                <span className="wheel-spoke spoke-three" />
+                <span className="wheel-top-mark" />
+              </div>
+            </div>
+            <p className={`grip-readout${regripHint ? " attention" : ""}`}>
+              {regripHint
+                ? "Release and re-grip"
+                : lastGrip
+                  ? `${lastGrip[0].toUpperCase()}${lastGrip.slice(1)} grip`
+                  : "Grab at the top or bottom"}
+              <span>{wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"} · {Math.abs(wheelDeg / 360).toFixed(1)} turns</span>
+            </p>
+          </section>
+
+          <section className="telemetry-grid" aria-label="Live telemetry">
+            <div className="telemetry-card">
+              <p>Road wheels</p>
+              <strong>{Math.abs(roadWheelDeg).toFixed(1)}°</strong>
+              <span>{roadWheelDeg > 0 ? "left" : roadWheelDeg < 0 ? "right" : "straight"}</span>
+            </div>
+            <div className={`telemetry-card risk-${risk.toLowerCase()}`}>
+              <p>Hitch angle</p>
+              <strong>{hitchAngleDeg.toFixed(1)}°</strong>
+              <span>{risk}</span>
+            </div>
+            <div className="telemetry-card">
+              <p>Clearance</p>
+              <strong>{formatInches(currentClearance)}</strong>
+              <span>nearest obstacle</span>
+            </div>
+            <div className="telemetry-card">
+              <p>Motion</p>
+              <strong>{direction === 1 ? "W" : direction === -1 ? "S" : "—"}</strong>
+              <span>{direction === 1 ? "forward" : direction === -1 ? "reverse" : "stopped"}</span>
+            </div>
+          </section>
+
+          <section className="control-card aid-card">
+            <div className="card-heading-row">
+              <div>
+                <p className="eyebrow">Training aids</p>
+                <h2>See what matters</h2>
+              </div>
+            </div>
+            <label className="toggle-row">
+              <span>
+                <strong>Ideal ghost</strong>
+                <small>Fixed reference path</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={ghostOn}
+                onChange={() => toggleAid(setGhostOn, ghostOn)}
+              />
+            </label>
+            <label className="toggle-row">
+              <span>
+                <strong>Live prediction</strong>
+                <small>If you hold this angle</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={predictionOn}
+                onChange={() => toggleAid(setPredictionOn, predictionOn)}
+              />
+            </label>
+            <label className="toggle-row">
+              <span>
+                <strong>Hand cues</strong>
+                <small>Bottom to turn, top to chase</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={cuesOn}
+                onChange={() => toggleAid(setCuesOn, cuesOn)}
+              />
+            </label>
+            <label className="toggle-row">
+              <span>
+                <strong>Functional sound</strong>
+                <small>Contact and completion only</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={soundOn}
+                onChange={() => setSoundOn((value) => !value)}
+              />
+            </label>
+          </section>
+
+          <section className="recovery-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={guideRecovery}
+              disabled={tutorialActive || replaying}
+            >
+              Guide a recovery
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={rewindAttempt}
+              disabled={replaying}
+            >
+              Rewind 3 sec
+            </button>
+          </section>
+
+          <p className="best-line">
+            {bestForCurrent
+              ? `Clean personal best · ${bestForCurrent.score}/100`
+              : "Complete a clean run to set a personal best."}
+          </p>
+        </aside>
+      </section>
+
+      <div className="sr-only" aria-live="polite">
+        {announcement}
+      </div>
+
+      {activePanel === "welcome" ? (
+        <Modal title="Learn the movement before the campsite" eyebrow="Welcome to Backing Coach">
+          <p className="modal-lede">
+            Your real rig is ready: a 2017 F-150 SuperCab and 2021 Expedition
+            2.0. Start with four fundamentals, or go directly to the guided
+            campsite.
+          </p>
+          <div className="welcome-rig">
+            <span>145″ truck wheelbase</span>
+            <span>120″ hitch to trailer axle</span>
+            <span>17:1 steering ratio</span>
+          </div>
+          <div className="modal-actions">
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => {
+                rememberWelcome();
+                setTutorialActive(true);
+                setTutorialStep(0);
+                setActivePanel(null);
+              }}
+            >
+              Start 2-minute tutorial
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => {
+                rememberWelcome();
+                setTutorialActive(false);
+                setActivePanel(null);
+              }}
+            >
+              Start guided campsite
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {activePanel === "tutorialDone" ? (
+        <Modal title="You have the fundamentals" eyebrow="Tutorial complete">
+          <p className="modal-lede">
+            You grabbed and re-gripped the wheel, backed straight, created
+            trailer angle, and chased the trailer to straighten the rig.
+          </p>
+          <div className="tutorial-summary">
+            <span>✓ Direct wheel control</span>
+            <span>✓ Bottom-hand turn</span>
+            <span>✓ Top-hand chase</span>
+          </div>
+          <div className="modal-actions">
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => {
+                setTutorialActive(false);
+                setActivePanel(null);
+              }}
+            >
+              Start the campsite
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {activePanel === "rig" ? (
+        <Modal
+          title="Rig setup"
+          eyebrow="Physics calibration"
+          onClose={() => setActivePanel(null)}
+          wide
+        >
+          <div className="rig-choice">
+            <button
+              type="button"
+              className={!rigUseCustomDraft ? "selected" : ""}
+              onClick={() => setRigUseCustomDraft(false)}
+            >
+              <strong>Real-rig preset</strong>
+              <span>2017 F-150 + 2021 Expedition 2.0</span>
+            </button>
+            <button
+              type="button"
+              className={rigUseCustomDraft ? "selected" : ""}
+              onClick={() => setRigUseCustomDraft(true)}
+            >
+              <strong>Custom rig</strong>
+              <span>One locally saved profile</span>
+            </button>
+          </div>
+          <div className="form-grid">
+            <label className="wide-field">
+              Custom rig name
+              <input
+                value={rigDraft.name}
+                onChange={(event) =>
+                  setRigDraft((current) => ({
+                    ...current,
+                    name: event.target.value,
+                  }))
+                }
+                disabled={!rigUseCustomDraft}
+              />
+            </label>
+            {[
+              ["wheelbaseIn", "Truck wheelbase", "in"],
+              ["truckLengthIn", "Truck overall length", "in"],
+              ["rearOverhangIn", "Rear axle to bumper", "in"],
+              ["rearAxleToHitchIn", "Rear axle to hitch ball", "in"],
+              ["truckWidthIn", "Truck body width", "in"],
+              ["trailerHitchToAxleIn", "Trailer hitch to axle", "in"],
+              ["trailerLengthIn", "Trailer overall length", "in"],
+              ["trailerBodyFrontIn", "Axle to body front", "in"],
+              ["trailerWidthIn", "Trailer width", "in"],
+              ["steeringRatio", "Steering ratio", ":1"],
+              ["roadWheelLockDeg", "Road-wheel lock", "°"],
+            ].map(([key, label, unit]) => (
+              <label key={key}>
+                {label}
+                <span className="input-with-unit">
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.1"
+                    value={rigDraft[key as keyof RigForm] as number}
+                    onChange={(event) =>
+                      setRigDraft((current) => ({
+                        ...current,
+                        [key]: Number(event.target.value),
+                      }))
+                    }
+                    disabled={!rigUseCustomDraft}
+                  />
+                  <i>{unit}</i>
+                </span>
+              </label>
+            ))}
+          </div>
+          <p className="form-note">
+            The preset uses metres and radians internally. Applying a custom rig
+            restarts the current attempt.
+          </p>
+          <div className="modal-actions">
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => {
+                setUseCustomRig(rigUseCustomDraft);
+                if (rigUseCustomDraft) {
+                  const sanitized = sanitizeRigForm(rigDraft);
+                  setRigDraft(sanitized);
+                  setCustomRig(sanitized);
+                }
+                setActivePanel(null);
+              }}
+            >
+              Apply rig
+            </button>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => setRigDraft(DEFAULT_RIG_FORM)}
+              disabled={!rigUseCustomDraft}
+            >
+              Restore custom defaults
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {activePanel === "history" ? (
+        <Modal
+          title="Practice history"
+          eyebrow="Saved in this browser"
+          onClose={() => setActivePanel(null)}
+          wide
+        >
+          {history.length === 0 ? (
+            <div className="empty-state">
+              <strong>No attempts yet</strong>
+              <p>Your scorecards will appear here after you review a run.</p>
+            </div>
+          ) : (
+            <div className="history-list">
+              {history.map((item) => (
+                <article className="history-row" key={item.id}>
+                  <div className={`history-score${item.success ? " success" : ""}`}>
+                    {item.score}
+                  </div>
+                  <div className="history-main">
+                    <div>
+                      <strong>
+                        {DIFFICULTY_LABELS[item.difficulty]} · {SIDE_LABELS[item.side]}
+                      </strong>
+                      {item.assisted ? <span className="assisted-badge">Assisted</span> : null}
+                    </div>
+                    <p>
+                      {new Date(item.createdAt).toLocaleDateString()} · {item.mode} · {item.rigName}
+                    </p>
+                  </div>
+                  <div className="history-metrics">
+                    <span>{item.alignmentDeg.toFixed(1)}° alignment</span>
+                    <span>{item.pullUps} pull-ups</span>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+          <div className="modal-actions">
+            <button
+              className="quiet-button danger-text"
+              type="button"
+              disabled={history.length === 0}
+              onClick={() => setHistory([])}
+            >
+              Clear history
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {activePanel === "results" && result ? (
+        <Modal
+          title={result.success ? "Trailer placed" : "Attempt reviewed"}
+          eyebrow={result.success ? "Run complete" : "Keep practising"}
+          onClose={() => setActivePanel(null)}
+          wide
+        >
+          <div className="result-hero">
+            <div className={`result-score${result.success ? " success" : ""}`}>
+              <strong>{result.score}</strong>
+              <span>out of 100</span>
+            </div>
+            <div>
+              <h3>
+                {result.success
+                  ? result.collisions > 0
+                    ? "A complete placement after recovery."
+                    : "A safe, complete placement."
+                  : "The trailer is not fully inside the target yet."}
+              </h3>
+              <p>
+                {result.assisted || result.collisions > 0
+                  ? "This run remains in history but is excluded from clean personal bests."
+                  : "This clean run is eligible for personal-best comparison."}
+              </p>
+            </div>
+          </div>
+          <div className="scorecard-grid">
+            <div><span>Alignment</span><strong>{result.alignmentDeg.toFixed(1)}°</strong></div>
+            <div><span>Target offset</span><strong>{formatInches(result.positionErrorM)}</strong></div>
+            <div><span>Closest clearance</span><strong>{formatInches(result.minimumClearanceM)}</strong></div>
+            <div><span>Maximum hitch angle</span><strong>{result.maximumHitchAngleDeg.toFixed(1)}°</strong></div>
+            <div><span>Pull-ups</span><strong>{result.pullUps}</strong></div>
+            <div><span>Contacts</span><strong>{result.collisions}</strong></div>
+            <div><span>Elapsed time</span><strong>{formatTime(result.elapsedSeconds)}</strong></div>
+          </div>
+          <p className="time-note">Time is shown for context and never affects the score.</p>
+          <div className="modal-actions">
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => {
+                setActivePanel(null);
+                setReplaying(true);
+                setReplayIndex(0);
+                setReplayPlaying(true);
+              }}
+            >
+              Replay attempt
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => {
+                setActivePanel(null);
+                restartAttempt();
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+    </main>
+  );
+}

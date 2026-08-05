@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import ts from "typescript";
+
+// Compile the single pure TypeScript module in memory so these focused tests
+// also run on the project's minimum Node 22 release, before native type
+// stripping became unflagged.
+const source = await readFile(
+  new URL("../app/simulator-model.ts", import.meta.url),
+  "utf8",
+);
+const { outputText } = ts.transpileModule(source, {
+  fileName: "simulator-model.ts",
+  compilerOptions: {
+    module: ts.ModuleKind.ESNext,
+    target: ts.ScriptTarget.ES2022,
+  },
+});
+const model = await import(
+  `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
+);
+
+const {
+  DEFAULT_RIG_CONFIG,
+  EXPEDITION_2_2021,
+  F150_2017_SUPERCAB_145,
+  advanceRig,
+  computePoseError,
+  createRigState,
+  degreesToRadians,
+  distanceBetweenPolygons,
+  getArticulationAngleRad,
+  getHitchPoint,
+  getMinimumRigClearanceM,
+  getRigBodyPolygons,
+  getRigCollisions,
+  getTrailerAxlePoint,
+  inchesToMetres,
+  localPointToWorld,
+  maximumSteeringWheelAngleDeg,
+  pointInPolygon,
+  polygonIntersectsCircle,
+  polygonsIntersect,
+  simulateFutureTrajectory,
+  steeringWheelDegToRoadWheelRad,
+  worldPointToLocal,
+} = model;
+
+const closeTo = (actual, expected, tolerance = 1e-9) => {
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `expected ${actual} to be within ${tolerance} of ${expected}`,
+  );
+};
+
+test("ships the agreed real-rig default geometry in SI units", () => {
+  closeTo(F150_2017_SUPERCAB_145.wheelbaseM, inchesToMetres(145));
+  closeTo(EXPEDITION_2_2021.hitchToAxleM, inchesToMetres(120));
+  closeTo(EXPEDITION_2_2021.axleToBodyRearM, inchesToMetres(46));
+  assert.equal(DEFAULT_RIG_CONFIG.truck, F150_2017_SUPERCAB_145);
+  assert.equal(DEFAULT_RIG_CONFIG.trailer, EXPEDITION_2_2021);
+});
+
+test("maps multi-turn steering-wheel rotation through ratio and road-wheel lock", () => {
+  const steering = { steeringRatio: 16, maxRoadWheelAngleDeg: 30 };
+  closeTo(
+    steeringWheelDegToRoadWheelRad(240, steering),
+    degreesToRadians(15),
+  );
+  closeTo(
+    steeringWheelDegToRoadWheelRad(10_000, steering),
+    degreesToRadians(30),
+  );
+  closeTo(
+    steeringWheelDegToRoadWheelRad(-10_000, steering),
+    degreesToRadians(-30),
+  );
+  assert.equal(maximumSteeringWheelAngleDeg(steering), 480);
+  assert.throws(
+    () => steeringWheelDegToRoadWheelRad(10, { ...steering, steeringRatio: 0 }),
+    /steeringRatio/,
+  );
+});
+
+test("moves an aligned rig straight forward and reverse while preserving constraints", () => {
+  const initial = createRigState({ x: 3, y: -2 }, 0, 0);
+  const forward = advanceRig(initial, { steeringWheelDeg: 0, speedMps: 1 }, 2);
+  closeTo(forward.truckRearAxle.x, 5, 1e-10);
+  closeTo(forward.truckRearAxle.y, -2, 1e-10);
+  closeTo(getArticulationAngleRad(forward), 0);
+
+  const reverse = advanceRig(forward, { steeringWheelDeg: 0, speedMps: -1 }, 2);
+  closeTo(reverse.truckRearAxle.x, initial.truckRearAxle.x, 1e-10);
+  closeTo(reverse.truckRearAxle.y, initial.truckRearAxle.y, 1e-10);
+  closeTo(reverse.truckHeadingRad, 0);
+  closeTo(reverse.trailerHeadingRad, 0);
+
+  const hitch = getHitchPoint(reverse);
+  const trailerAxle = getTrailerAxlePoint(reverse);
+  closeTo(
+    Math.hypot(hitch.x - trailerAxle.x, hitch.y - trailerAxle.y),
+    DEFAULT_RIG_CONFIG.trailer.hitchToAxleM,
+  );
+});
+
+test("curved backing evolves truck and trailer articulation deterministically", () => {
+  const initial = createRigState();
+  const input = { steeringWheelDeg: 360, speedMps: -0.75 };
+  const first = advanceRig(initial, input, 2.4);
+  const second = advanceRig(initial, input, 2.4);
+  assert.deepEqual(first, second);
+  assert.ok(first.truckHeadingRad < 0, "reverse with left lock turns truck clockwise");
+  assert.ok(first.trailerHeadingRad > 0, "rear overhang initially pushes trailer the other way");
+  assert.ok(Math.abs(getArticulationAngleRad(first)) > degreesToRadians(10));
+
+  const hitch = getHitchPoint(first);
+  const axle = getTrailerAxlePoint(first);
+  closeTo(
+    Math.hypot(hitch.x - axle.x, hitch.y - axle.y),
+    DEFAULT_RIG_CONFIG.trailer.hitchToAxleM,
+    1e-10,
+  );
+});
+
+test("world and local point transforms round-trip", () => {
+  const frame = {
+    position: { x: 8, y: -3 },
+    headingRad: degreesToRadians(37),
+  };
+  const local = { x: 2.4, y: -1.7 };
+  const world = localPointToWorld(local, frame);
+  const recovered = worldPointToLocal(world, frame);
+  closeTo(recovered.x, local.x);
+  closeTo(recovered.y, local.y);
+
+  const error = computePoseError(
+    { position: localPointToWorld({ x: 3, y: -2 }, frame), headingRad: frame.headingRad + 0.2 },
+    frame,
+  );
+  closeTo(error.longitudinalM, 3);
+  closeTo(error.lateralM, -2);
+  closeTo(error.headingRad, 0.2);
+});
+
+test("builds truck and trailer footprints in world coordinates", () => {
+  const state = createRigState({ x: 10, y: 5 }, Math.PI / 2, Math.PI / 2);
+  const polygons = getRigBodyPolygons(state);
+  assert.equal(polygons.truck.length, 4);
+  assert.equal(polygons.trailer.length, 5);
+  assert.ok(polygons.truck.every((point) => Number.isFinite(point.x + point.y)));
+  assert.ok(polygons.trailer.every((point) => Number.isFinite(point.x + point.y)));
+  assert.ok(pointInPolygon(state.truckRearAxle, polygons.truck));
+  assert.ok(pointInPolygon(getTrailerAxlePoint(state), polygons.trailer));
+});
+
+test("detects polygon containment, edge touching, circles, and clearance", () => {
+  const square = [
+    { x: 0, y: 0 },
+    { x: 2, y: 0 },
+    { x: 2, y: 2 },
+    { x: 0, y: 2 },
+  ];
+  const inside = [
+    { x: 0.5, y: 0.5 },
+    { x: 1.5, y: 0.5 },
+    { x: 1.5, y: 1.5 },
+    { x: 0.5, y: 1.5 },
+  ];
+  const touching = [
+    { x: 2, y: 0.5 },
+    { x: 3, y: 0.5 },
+    { x: 3, y: 1.5 },
+    { x: 2, y: 1.5 },
+  ];
+  const separate = touching.map(({ x, y }) => ({ x: x + 2, y }));
+
+  assert.ok(polygonsIntersect(square, inside));
+  assert.ok(polygonsIntersect(square, touching));
+  assert.equal(polygonsIntersect(square, separate), false);
+  closeTo(distanceBetweenPolygons(square, separate), 2);
+  assert.ok(polygonIntersectsCircle(square, { x: 2.5, y: 1 }, 0.5));
+  assert.equal(polygonIntersectsCircle(square, { x: 4, y: 1 }, 0.5), false);
+});
+
+test("reports which rig component collides with named obstacles", () => {
+  const state = createRigState();
+  const truckObstacle = {
+    id: "truck-cone",
+    kind: "circle",
+    center: { x: 1, y: 0 },
+    radiusM: 0.1,
+  };
+  const trailerAxle = getTrailerAxlePoint(state);
+  const trailerObstacle = {
+    id: "trailer-tree",
+    kind: "circle",
+    center: trailerAxle,
+    radiusM: 0.1,
+  };
+  const collisions = getRigCollisions(state, [truckObstacle, trailerObstacle]);
+  assert.deepEqual(collisions, [
+    { obstacleId: "truck-cone", component: "truck" },
+    { obstacleId: "trailer-tree", component: "trailer" },
+  ]);
+  assert.equal(getMinimumRigClearanceM(state, [truckObstacle]), 0);
+
+  const farObstacle = {
+    id: "far-tree",
+    kind: "circle",
+    center: { x: 100, y: 100 },
+    radiusM: 1,
+  };
+  assert.ok(getMinimumRigClearanceM(state, [farObstacle]) > 100);
+});
+
+test("future trajectory includes exact endpoints and responds to signed motion", () => {
+  const initial = createRigState();
+  const samples = simulateFutureTrajectory(
+    initial,
+    { steeringWheelDeg: -280, speedMps: -0.6 },
+    {
+      durationSeconds: 1,
+      integrationStepSeconds: 1 / 120,
+      sampleIntervalSeconds: 0.25,
+    },
+  );
+
+  assert.deepEqual(
+    samples.map((sample) => sample.timeSeconds),
+    [0, 0.25, 0.5, 0.75, 1],
+  );
+  assert.deepEqual(samples[0].state, initial);
+  assert.ok(samples.at(-1).state.truckRearAxle.x < 0);
+  assert.ok(samples.at(-1).articulationAngleRad > 0);
+  for (const sample of samples) {
+    closeTo(
+      Math.hypot(
+        sample.hitch.x - sample.trailerAxle.x,
+        sample.hitch.y - sample.trailerAxle.y,
+      ),
+      DEFAULT_RIG_CONFIG.trailer.hitchToAxleM,
+      1e-9,
+    );
+  }
+});
