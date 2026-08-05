@@ -822,7 +822,7 @@ kbd {
 }
 
 .driving-wheel-overlay {
-  width: 188px;
+  width: clamp(192px, min(35vw, 39vh), 280px);
   padding: 8px;
   position: absolute;
   z-index: 4;
@@ -853,7 +853,7 @@ kbd {
 }
 
 .driving-wheel-overlay .steering-wheel-hitbox {
-  width: 144px;
+  width: calc(100% - 28px);
   margin-top: 0;
 }
 
@@ -1553,7 +1553,7 @@ kbd {
   }
 
   .driving-wheel-overlay {
-    width: 156px;
+    width: clamp(168px, 44vw, 200px);
     padding: 7px;
   }
 
@@ -1566,7 +1566,7 @@ kbd {
   }
 
   .driving-wheel-overlay .steering-wheel-hitbox {
-    width: 120px;
+    width: calc(100% - 24px);
   }
 
   .segmented-control button {

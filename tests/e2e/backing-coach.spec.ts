@@ -84,6 +84,36 @@ test("the simulator and every primary control fit in the viewport", async ({
   await expect(page.locator(".canvas-legend")).toContainText("Coach rear");
 });
 
+test("the steering control grows to use available laptop space", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "laptop");
+  await page.setViewportSize({ width: 851, height: 890 });
+
+  const canvas = await page.locator(".canvas-wrap").boundingBox();
+  const control = await page.locator(".driving-wheel-overlay").boundingBox();
+  const wheel = await page
+    .getByRole("slider", { name: "Steering wheel" })
+    .boundingBox();
+
+  expect(canvas).not.toBeNull();
+  expect(control).not.toBeNull();
+  expect(wheel).not.toBeNull();
+  if (!canvas || !control || !wheel) return;
+
+  expect(control.width).toBeGreaterThanOrEqual(250);
+  expect(control.width).toBeLessThanOrEqual(285);
+  expect(wheel.width).toBeGreaterThanOrEqual(220);
+  expect(control.x).toBeGreaterThanOrEqual(canvas.x);
+  expect(control.x + control.width).toBeLessThanOrEqual(
+    canvas.x + canvas.width,
+  );
+  expect(control.y).toBeGreaterThanOrEqual(canvas.y);
+  expect(control.y + control.height).toBeLessThanOrEqual(
+    canvas.y + canvas.height,
+  );
+});
+
 test("a real drive cycle moves, steers, and stops on key release", async ({
   page,
 }) => {
