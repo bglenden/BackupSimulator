@@ -76,6 +76,11 @@ test("the simulator and every primary control fit in the viewport", async ({
   expect(layout.boxes[".driving-wheel-overlay"]!.right).toBeLessThanOrEqual(
     layout.boxes[".canvas-wrap"]!.right,
   );
+  await expect(page.getByRole("img")).toHaveAttribute(
+    "aria-label",
+    /Paths track the trailer rear center/,
+  );
+  await expect(page.locator(".canvas-legend")).toContainText("Ideal rear path");
 });
 
 test("a real drive cycle moves, steers, and stops on key release", async ({

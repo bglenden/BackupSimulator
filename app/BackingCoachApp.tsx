@@ -25,6 +25,7 @@ import {
   getRigCollisions,
   getTrailerAxlePoint,
   getTrailerPose,
+  getTrailerRearCenterPoint,
   inchesToMetres,
   localPointToWorld,
   maximumSteeringWheelAngleDeg,
@@ -497,14 +498,14 @@ function makeGhostPath(
 ): GhostPath {
   const setupState = createRigState(scenario.setupRearAxle, 0, 0);
   const setupAxle = getTrailerAxlePoint(setupState, config);
-  const startAxle = getTrailerAxlePoint(
-    replannedFrom ?? scenario.startState,
-    config,
-  );
+  const startState = replannedFrom ?? scenario.startState;
+  const startAxle = getTrailerAxlePoint(startState, config);
+  const setupRear = getTrailerRearCenterPoint(setupState, config);
+  const startRear = getTrailerRearCenterPoint(startState, config);
   const setup = replannedFrom
     ? []
     : Array.from({ length: 42 }, (_, index) => ({
-        x: startAxle.x + (setupAxle.x - startAxle.x) * (index / 41),
+        x: startRear.x + (setupRear.x - startRear.x) * (index / 41),
         y: scenario.roadCenterY,
       }));
   const curveStart = replannedFrom ? startAxle : setupAxle;
@@ -518,16 +519,35 @@ function makeGhostPath(
     x: target.x,
     y: scenario.roadCenterY + side * 4.1,
   };
-  return {
-    setup,
-    backing: cubicBezier(
-      curveStart,
-      firstControl,
-      secondControl,
-      target,
-      58,
-    ),
-  };
+  const axleBacking = cubicBezier(
+    curveStart,
+    firstControl,
+    secondControl,
+    target,
+    58,
+  );
+  const rearOffsetM = config.trailer.axleToBodyRearM;
+  const backing = axleBacking.map((point, index, path) => {
+    const previous = path[Math.max(0, index - 1)];
+    const next = path[Math.min(path.length - 1, index + 1)];
+    const tangent = {
+      x: next.x - previous.x,
+      y: next.y - previous.y,
+    };
+    const length = Math.hypot(tangent.x, tangent.y);
+    if (length < 1e-9) return point;
+    return {
+      x: point.x + (tangent.x / length) * rearOffsetM,
+      y: point.y + (tangent.y / length) * rearOffsetM,
+    };
+  });
+  backing[0] = startRear;
+  backing[backing.length - 1] = localPointToWorld(
+    { x: -rearOffsetM, y: 0 },
+    scenario.targetPose,
+  );
+
+  return { setup, backing };
 }
 
 function trailerInsidePad(
@@ -889,7 +909,7 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   const actualPath = options.actualFrames
     .slice(0, frameLimit)
     .filter((_, index) => index % actualStride === 0)
-    .map((frame) => getTrailerAxlePoint(frame.state, options.config));
+    .map((frame) => getTrailerRearCenterPoint(frame.state, options.config));
   polyline(actualPath, "rgba(31,38,33,.35)", 2);
 
   if (options.predictionOn) {
@@ -908,7 +928,9 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
       },
     );
     polyline(
-      samples.map((sample) => sample.trailerAxle),
+      samples.map((sample) =>
+        getTrailerRearCenterPoint(sample.state, options.config),
+      ),
       "#db6f36",
       3.5,
       [3, 7],
@@ -962,6 +984,15 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
       2,
     );
     context.setLineDash([]);
+    const targetRear = localPointToWorld(
+      { x: -trailer.axleToBodyRearM, y: 0 },
+      target,
+    );
+    worldCircle(targetRear, 0.13, "#fffdf7", "#2d7f88", 2);
+    const targetRearLabel = map(targetRear);
+    context.fillStyle = "rgba(25,34,28,.72)";
+    context.font = "700 8px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.fillText("REAR TARGET", targetRearLabel.x + 7, targetRearLabel.y - 6);
   }
 
   const truckPose: Pose = {
@@ -1183,6 +1214,13 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.strokeStyle = "#202621";
   context.lineWidth = 1.5;
   context.stroke();
+  worldCircle(
+    getTrailerRearCenterPoint(options.state, options.config),
+    0.11,
+    "#f7e7c8",
+    "#5e3427",
+    1.5,
+  );
 
   if (options.recoveryActive && options.recoveryPath.length > 1) {
     polyline(options.recoveryPath, "rgba(216,105,49,.92)", 4, [8, 7]);
@@ -1210,7 +1248,7 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.fillStyle = "rgba(25,34,28,.74)";
   context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
   context.fillText(
-    options.scenario.tutorial ? "OPEN PRACTICE AREA" : "SETUP",
+    options.scenario.tutorial ? "OPEN PRACTICE AREA" : "TRUCK REAR AXLE",
     setup.x + 14,
     setup.y - 9,
   );
@@ -1936,16 +1974,24 @@ export function BackingCoachApp() {
       recoveryPlan
         ? recoveryPlan.samples
             .slice(recoverySampleIndex)
-            .map((sample) => sample.trailerAxle)
+            .map((sample) =>
+              getTrailerRearCenterPoint(sample.state, rigConfig),
+            )
         : [],
-    [recoveryPlan, recoverySampleIndex],
+    [recoveryPlan, recoverySampleIndex, rigConfig],
   );
   const recoveryCheckpoint = useMemo(
     () =>
       recoveryControl
-        ? recoveryPlan?.samples[recoveryControl.endSampleIndex]?.trailerAxle
+        ? (() => {
+            const state =
+              recoveryPlan?.samples[recoveryControl.endSampleIndex]?.state;
+            return state
+              ? getTrailerRearCenterPoint(state, rigConfig)
+              : undefined;
+          })()
         : undefined,
-    [recoveryControl, recoveryPlan],
+    [recoveryControl, recoveryPlan, rigConfig],
   );
 
   useEffect(() => {
@@ -2322,7 +2368,7 @@ export function BackingCoachApp() {
       if (setupReached) {
         return "Setup looks good. Release ↑, centre the wheel, then hold ↓ to begin the back-in.";
       }
-      return "Hold ↑ and stop with the rear axle in the amber setup marker. Keep the wheel centred.";
+      return "Hold ↑ and stop with the truck’s rear axle in the amber marker. Keep the wheel centred.";
     }
     if (hitchAngleDeg < 12) {
       return `Grip the bottom and move your hand toward the ${scenario.side === "driver" ? "upper" : "lower"} campsite.`;
@@ -2481,7 +2527,7 @@ export function BackingCoachApp() {
               ref={canvasRef}
               className="world-canvas"
               role="img"
-              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
+              aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. Paths track the trailer rear center. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
             />
             <section
               className={`driving-wheel-overlay wheel-overlay-${side === "driver" ? "right" : "left"}`}
@@ -2550,9 +2596,9 @@ export function BackingCoachApp() {
               </p>
             </section>
             <div className="canvas-legend" aria-hidden="true">
-              <span><i className="legend-line ghost" /> Ideal path</span>
-              <span><i className="legend-line prediction" /> Live prediction</span>
-              <span><i className="legend-line actual" /> Your path</span>
+              <span><i className="legend-line ghost" /> Ideal rear path</span>
+              <span><i className="legend-line prediction" /> Rear prediction</span>
+              <span><i className="legend-line actual" /> Your rear path</span>
             </div>
             {readyToFinish && !replaying && !attemptCompleted ? (
               <button
@@ -2683,7 +2729,7 @@ export function BackingCoachApp() {
             <label className="toggle-row">
               <span>
                 <strong>Ideal ghost</strong>
-                <small>Fixed reference path</small>
+                <small>Trailer rear-center path</small>
               </span>
               <input
                 type="checkbox"
@@ -2694,7 +2740,7 @@ export function BackingCoachApp() {
             <label className="toggle-row">
               <span>
                 <strong>Live prediction</strong>
-                <small>If you hold this angle</small>
+                <small>Rear center if you hold this angle</small>
               </span>
               <input
                 type="checkbox"

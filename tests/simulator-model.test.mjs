@@ -37,6 +37,7 @@ const {
   getRigBodyPolygons,
   getRigCollisions,
   getTrailerAxlePoint,
+  getTrailerRearCenterPoint,
   inchesToMetres,
   localPointToWorld,
   maximumSteeringWheelAngleDeg,
@@ -143,6 +144,19 @@ test("world and local point transforms round-trip", () => {
   closeTo(error.longitudinalM, 3);
   closeTo(error.lateralM, -2);
   closeTo(error.headingRad, 0.2);
+});
+
+test("exposes the trailer rear center as the observable backing reference", () => {
+  const aligned = createRigState({ x: 0, y: 0 }, 0, 0);
+  const axle = getTrailerAxlePoint(aligned);
+  const rear = getTrailerRearCenterPoint(aligned);
+
+  closeTo(rear.x, axle.x - DEFAULT_RIG_CONFIG.trailer.axleToBodyRearM);
+  closeTo(rear.y, axle.y);
+  closeTo(
+    Math.hypot(rear.x - axle.x, rear.y - axle.y),
+    DEFAULT_RIG_CONFIG.trailer.axleToBodyRearM,
+  );
 });
 
 test("builds truck, trailer body, and separate A-frame footprints", () => {

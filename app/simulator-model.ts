@@ -321,6 +321,17 @@ export function getTrailerPose(
   };
 }
 
+/** Observable centre point on the trailer body's rear edge. */
+export function getTrailerRearCenterPoint(
+  state: RigState,
+  config: RigConfig = DEFAULT_RIG_CONFIG,
+): Point {
+  return localPointToWorld(
+    { x: -config.trailer.axleToBodyRearM, y: 0 },
+    getTrailerPose(state, config),
+  );
+}
+
 /** Signed truck-minus-trailer articulation in [-pi, pi). */
 export function getArticulationAngleRad(state: RigState): number {
   return normalizeAngle(state.truckHeadingRad - state.trailerHeadingRad);
