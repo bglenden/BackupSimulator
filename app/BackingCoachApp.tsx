@@ -857,17 +857,17 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
 
   if (options.ghostOn && !options.scenario.tutorial) {
     polyline(options.ghost.setup, "rgba(39,112,122,.52)", 4, [10, 8]);
-    polyline(options.ghost.backing, "rgba(39,112,122,.82)", 5, [11, 7]);
     if (options.replannedGhost) {
       polyline(
-        options.ghost.backing,
-        "rgba(39,112,122,.22)",
-        3,
-        [5, 9],
-      );
-      polyline(
         options.replannedGhost.backing,
-        "rgba(227,118,57,.95)",
+        "rgba(39,112,122,.92)",
+        5,
+        [11, 7],
+      );
+    } else {
+      polyline(
+        options.ghost.backing,
+        "rgba(39,112,122,.82)",
         5,
         [11, 7],
       );
