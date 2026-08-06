@@ -64,6 +64,7 @@ import type {
 type Difficulty = "learn" | "practice" | "challenge";
 type TrainingMode = "guided" | "unassisted";
 type BackingSide = "driver" | "passenger";
+type RigSelection = "gx550" | "f150" | "custom";
 type Panel = "welcome" | "rig" | "history" | "results" | "tutorialDone";
 
 interface Rect {
@@ -160,18 +161,18 @@ interface SavedSettings {
   cuesOn: boolean;
   soundOn: boolean;
   maxSteeringWheelTurnsPerSecond: number;
-  useCustomRig: boolean;
+  rigSelection: RigSelection;
   customRig: RigForm;
 }
 
 const SETTINGS_KEY = "backing-coach-settings-v1";
-const SETTINGS_VERSION = 2;
+const SETTINGS_VERSION = 3;
 const HISTORY_KEY = "backing-coach-history-v1";
 const WELCOME_KEY = "backing-coach-welcome-v1";
 const WORLD = { minX: 0, maxX: 44, minY: -2.5, maxY: 30.5 };
 const SIMULATOR_CAMERA = { ...WORLD, minX: 2 };
-const TARGET_REAR_CLEARANCE_M = 1.6;
-const MAXIMUM_PARKED_POSITION_ERROR_M = 0.6;
+const TARGET_REAR_CLEARANCE_M = 0.75;
+const MAXIMUM_PARKED_POSITION_ERROR_M = 0.25;
 const MAXIMUM_PARKED_HEADING_ERROR_DEG = 8;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
@@ -192,6 +193,24 @@ const DEFAULT_RIG_FORM: RigForm = {
   trailerWidthIn: 89,
   steeringRatio: 17,
   roadWheelLockDeg: 32,
+};
+
+const RIG_PRESET_FORMS: Record<Exclude<RigSelection, "custom">, RigForm> = {
+  gx550: {
+    ...DEFAULT_RIG_FORM,
+    name: "2026 Lexus GX 550 + 2021 Expedition 2.0",
+    wheelbaseIn: 112.2,
+    truckLengthIn: 197.05,
+    rearOverhangIn: 47.05,
+    rearAxleToHitchIn: 51.7,
+    truckWidthIn: 77.95,
+    steeringRatio: 17.65,
+    roadWheelLockDeg: 32.63,
+  },
+  f150: {
+    ...DEFAULT_RIG_FORM,
+    name: "2017 F-150 + 2021 Expedition 2.0",
+  },
 };
 
 const DIFFICULTY_LABELS: Record<Difficulty, string> = {
@@ -308,7 +327,16 @@ function sanitizeRigForm(value: Partial<RigForm> | null | undefined): RigForm {
 
 function sanitizeSettings(value: unknown): SavedSettings | null {
   if (!value || typeof value !== "object") return null;
-  const candidate = value as Partial<SavedSettings>;
+  const candidate = value as Partial<SavedSettings> & {
+    useCustomRig?: boolean;
+  };
+  const rigSelection: RigSelection = ["gx550", "f150", "custom"].includes(
+    candidate.rigSelection ?? "",
+  )
+    ? (candidate.rigSelection as RigSelection)
+    : candidate.useCustomRig
+      ? "custom"
+      : "gx550";
   return {
     settingsVersion: SETTINGS_VERSION,
     difficulty: ["learn", "practice", "challenge"].includes(
@@ -341,10 +369,7 @@ function sanitizeSettings(value: unknown): SavedSettings | null {
             0.1,
             2,
           ),
-    useCustomRig:
-      typeof candidate.useCustomRig === "boolean"
-        ? candidate.useCustomRig
-        : false,
+    rigSelection,
     customRig: sanitizeRigForm(candidate.customRig),
   };
 }
@@ -389,9 +414,14 @@ function safeParse<T>(value: string | null, fallback: T): T {
   }
 }
 
-function makeRigConfig(useCustom: boolean, form: RigForm): RigConfig {
-  if (!useCustom) return DEFAULT_RIG_CONFIG;
-  form = sanitizeRigForm(form);
+function makeRigConfig(
+  selection: RigSelection,
+  customForm: RigForm,
+): RigConfig {
+  const form =
+    selection === "custom"
+      ? sanitizeRigForm(customForm)
+      : RIG_PRESET_FORMS[selection];
   const frontDistanceIn = Math.max(
     form.wheelbaseIn,
     form.truckLengthIn - form.rearOverhangIn,
@@ -665,6 +695,19 @@ function trailerRearTargetErrorM(
     actualRear.x - targetRear.x,
     actualRear.y - targetRear.y,
   );
+}
+
+function trailerRearClearanceM(
+  state: RigState,
+  scenario: Scenario,
+  config: RigConfig,
+): number {
+  const trailerRear = getTrailerRearCenterPoint(state, config);
+  const padFarY =
+    scenario.sideSign === 1
+      ? scenario.pad.y + scenario.pad.height
+      : scenario.pad.y;
+  return scenario.sideSign * (padFarY - trailerRear.y);
 }
 
 function scoreAttempt(
@@ -1552,8 +1595,10 @@ export function BackingCoachApp() {
     maxSteeringWheelTurnsPerSecondDraft,
     setMaxSteeringWheelTurnsPerSecondDraft,
   ] = useState(DEFAULT_MAX_STEERING_WHEEL_TURNS_PER_SECOND);
-  const [useCustomRig, setUseCustomRig] = useState(false);
-  const [rigUseCustomDraft, setRigUseCustomDraft] = useState(false);
+  const [rigSelection, setRigSelection] =
+    useState<RigSelection>("gx550");
+  const [rigSelectionDraft, setRigSelectionDraft] =
+    useState<RigSelection>("gx550");
   const [customRig, setCustomRig] = useState<RigForm>(DEFAULT_RIG_FORM);
   const [rigDraft, setRigDraft] = useState<RigForm>(DEFAULT_RIG_FORM);
   const [history, setHistory] = useState<AttemptSummary[]>([]);
@@ -1660,8 +1705,8 @@ export function BackingCoachApp() {
   } | null>(null);
 
   const rigConfig = useMemo(
-    () => makeRigConfig(useCustomRig, customRig),
-    [customRig, useCustomRig],
+    () => makeRigConfig(rigSelection, customRig),
+    [customRig, rigSelection],
   );
   useEffect(() => {
     const canvas = wheelSpiralRef.current;
@@ -1761,9 +1806,10 @@ export function BackingCoachApp() {
       context.stroke();
     }
   }, [rigConfig.steering, wheelDeg]);
-  const rigName = useCustomRig
-    ? customRig.name || "Custom rig"
-    : "2017 F-150 + 2021 Expedition 2.0";
+  const rigName =
+    rigSelection === "custom"
+      ? customRig.name || "Custom rig"
+      : RIG_PRESET_FORMS[rigSelection].name;
   const scenario = useMemo(
     () => makeScenario(difficulty, side, tutorialActive, rigConfig),
     [difficulty, rigConfig, side, tutorialActive],
@@ -1956,7 +2002,7 @@ export function BackingCoachApp() {
       setMaxSteeringWheelTurnsPerSecondDraft(
         saved.maxSteeringWheelTurnsPerSecond,
       );
-      setUseCustomRig(saved.useCustomRig);
+      setRigSelection(saved.rigSelection);
       setCustomRig(saved.customRig);
       setRigDraft(saved.customRig);
     }
@@ -1980,7 +2026,7 @@ export function BackingCoachApp() {
       cuesOn,
       soundOn,
       maxSteeringWheelTurnsPerSecond,
-      useCustomRig,
+      rigSelection,
       customRig,
     };
     try {
@@ -1999,7 +2045,7 @@ export function BackingCoachApp() {
     settingsLoaded,
     side,
     soundOn,
-    useCustomRig,
+    rigSelection,
   ]);
 
   useEffect(() => {
@@ -3016,13 +3062,10 @@ export function BackingCoachApp() {
             : sample.gear !== "reverse")
             ? 1.5
             : 0;
-        const steeringError =
-          Math.abs(sample.steeringWheelDeg - displayedWheel) / 360;
         const cost =
           positionError +
           truckHeadingError * 0.8 +
           trailerHeadingError * 0.65 +
-          steeringError * 0.45 +
           gearMismatch;
         if (
           cost < closestCost - 1e-6 ||
@@ -3125,6 +3168,11 @@ export function BackingCoachApp() {
     rigConfig,
   );
   const rearTargetErrorM = trailerRearTargetErrorM(
+    displayedState,
+    scenario,
+    rigConfig,
+  );
+  const rearClearanceM = trailerRearClearanceM(
     displayedState,
     scenario,
     rigConfig,
@@ -3350,8 +3398,10 @@ export function BackingCoachApp() {
 
   useEffect(() => {
     if (!guidedDemoActive) return;
+    const demoTimeScale = guidedDemoFast ? FAST_SPEED_MULTIPLIER : 1;
     const steeringStepIntervalMs =
-      (12 / (maxSteeringWheelTurnsPerSecond * 360)) * 1000;
+      (12 / (maxSteeringWheelTurnsPerSecond * 360)) *
+      (1000 / demoTimeScale);
     const tick = () => {
       const guidance = guidedDemoGuidanceRef.current;
       if (guidance.incident) {
@@ -3411,6 +3461,7 @@ export function BackingCoachApp() {
   }, [
     dispatchGuidedDemoKey,
     guidedDemoActive,
+    guidedDemoFast,
     maxSteeringWheelTurnsPerSecond,
     setGuidedDemoDriveCode,
     stopGuidedDemo,
@@ -3432,12 +3483,16 @@ export function BackingCoachApp() {
   const openRigPanel = () => {
     stopMotion();
     setRigDraft(customRig);
-    setRigUseCustomDraft(useCustomRig);
+    setRigSelectionDraft(rigSelection);
     setMaxSteeringWheelTurnsPerSecondDraft(
       maxSteeringWheelTurnsPerSecond,
     );
     setActivePanel("rig");
   };
+  const rigDraftForDisplay =
+    rigSelectionDraft === "custom"
+      ? rigDraft
+      : RIG_PRESET_FORMS[rigSelectionDraft];
 
   const rememberWelcome = () => {
     try {
@@ -3452,7 +3507,9 @@ export function BackingCoachApp() {
       className="app-shell"
       data-ready={settingsLoaded && historyLoaded ? "true" : "false"}
       data-guided-demo-active={guidedDemoActive ? "true" : "false"}
+      data-guide-gear={guideGear ?? "none"}
       data-placement-error-m={rearTargetErrorM.toFixed(3)}
+      data-rear-clearance-m={rearClearanceM.toFixed(3)}
       data-trailer-envelope-inside-pad={
         fullTrailerInsidePad ? "true" : "false"
       }
@@ -3563,6 +3620,67 @@ export function BackingCoachApp() {
         <p className="rig-chip" title={rigName}>
           <span aria-hidden="true">●</span> {rigName}
         </p>
+        <div className="ribbon-actions">
+          <div
+            className="demo-speed-control"
+            role="group"
+            aria-label="Guided demo speed"
+          >
+            <button
+              type="button"
+              aria-label="Creep demo speed"
+              aria-pressed={!guidedDemoFast}
+              disabled={guidedDemoActive}
+              onClick={() => setGuidedDemoFast(false)}
+            >
+              Creep
+            </button>
+            <button
+              type="button"
+              aria-label="Fast demo speed"
+              aria-pressed={guidedDemoFast}
+              disabled={guidedDemoActive}
+              onClick={() => setGuidedDemoFast(true)}
+            >
+              Fast
+            </button>
+          </div>
+          <button
+            className={`demo-toggle${guidedDemoActive ? " active" : ""}`}
+            type="button"
+            aria-pressed={guidedDemoActive}
+            disabled={tutorialActive || replaying || attemptCompleted}
+            onClick={() =>
+              guidedDemoActive
+                ? stopGuidedDemo(
+                    "Guided demo stopped. Manual control is ready.",
+                  )
+                : startGuidedDemo()
+            }
+          >
+            {guidedDemoActive
+              ? "Stop guided demo"
+              : "Watch guided demo"}
+          </button>
+          <button
+            className="details-toggle"
+            type="button"
+            aria-expanded={controlsExpanded}
+            aria-controls="driving-controls"
+            onClick={() => setControlsExpanded((value) => !value)}
+          >
+            {controlsExpanded ? "Hide details" : "Show details"}
+            <span aria-hidden="true">⌄</span>
+          </button>
+          <button
+            className="text-button"
+            type="button"
+            disabled={tutorialActive || replaying || attemptCompleted}
+            onClick={finishAttempt}
+          >
+            End & review
+          </button>
+        </div>
       </section>
 
       <section
@@ -3741,6 +3859,11 @@ export function BackingCoachApp() {
                   </strong>
                 </span>
               </div>
+              <p className="direct-drive-hint">
+                Hold <kbd>↑</kbd>/<kbd>↓</kbd> to move · Double-tap and hold
+                for fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to
+                stop
+              </p>
             </section>
             <div className="canvas-legend" aria-hidden="true">
               <span><i className="legend-line ghost" /> Coach rear</span>
@@ -3795,74 +3918,6 @@ export function BackingCoachApp() {
                 </button>
               </div>
             ) : null}
-          </div>
-
-          <div className="simulator-footer">
-            <p>
-              Hold <kbd>↑</kbd>/<kbd>↓</kbd> to creep · Double-tap and hold for
-              fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
-            </p>
-            <div className="simulator-footer-actions">
-              <div
-                className="demo-speed-control"
-                role="group"
-                aria-label="Guided demo speed"
-              >
-                <button
-                  type="button"
-                  aria-label="Creep demo speed"
-                  aria-pressed={!guidedDemoFast}
-                  disabled={guidedDemoActive}
-                  onClick={() => setGuidedDemoFast(false)}
-                >
-                  Creep
-                </button>
-                <button
-                  type="button"
-                  aria-label="Fast demo speed"
-                  aria-pressed={guidedDemoFast}
-                  disabled={guidedDemoActive}
-                  onClick={() => setGuidedDemoFast(true)}
-                >
-                  Fast
-                </button>
-              </div>
-              <button
-                className={`demo-toggle${guidedDemoActive ? " active" : ""}`}
-                type="button"
-                aria-pressed={guidedDemoActive}
-                disabled={tutorialActive || replaying || attemptCompleted}
-                onClick={() =>
-                  guidedDemoActive
-                    ? stopGuidedDemo(
-                        "Guided demo stopped. Manual control is ready.",
-                      )
-                    : startGuidedDemo()
-                }
-              >
-                {guidedDemoActive
-                  ? "Stop guided demo"
-                  : "Watch guided demo"}
-              </button>
-              <button
-                className="details-toggle"
-                type="button"
-                aria-expanded={controlsExpanded}
-                aria-controls="driving-controls"
-                onClick={() => setControlsExpanded((value) => !value)}
-              >
-                {controlsExpanded ? "Hide details" : "Show details"}
-                <span aria-hidden="true">⌄</span>
-              </button>
-              <button
-                className="text-button"
-                type="button"
-                disabled={tutorialActive || replaying || attemptCompleted}
-                onClick={finishAttempt}
-              >
-                End & review attempt
-              </button>
-            </div>
           </div>
 
           {incident ? (
@@ -4017,14 +4072,14 @@ export function BackingCoachApp() {
       {activePanel === "welcome" ? (
         <Modal title="Learn the movement before the campsite" eyebrow="Welcome to Backing Coach">
           <p className="modal-lede">
-            Your real rig is ready: a 2017 F-150 SuperCab and 2021 Expedition
-            2.0. Start with four fundamentals, or go directly to the guided
-            campsite.
+            The default rig is ready: a 2026 Lexus GX 550 and 2021 Expedition
+            2.0. The F-150 preset remains available in Rig setup. Start with
+            four fundamentals, or go directly to the guided campsite.
           </p>
           <div className="welcome-rig">
-            <span>145″ truck wheelbase</span>
+            <span>112.2″ truck wheelbase</span>
             <span>120″ hitch to trailer axle</span>
-            <span>17:1 steering ratio</span>
+            <span>17.65:1 steering estimate</span>
           </div>
           <div className="modal-actions">
             <button
@@ -4088,18 +4143,23 @@ export function BackingCoachApp() {
           wide
         >
           <div className="rig-choice">
+            {(["gx550", "f150"] as const).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={rigSelectionDraft === preset ? "selected" : ""}
+                onClick={() => setRigSelectionDraft(preset)}
+              >
+                <strong>
+                  {preset === "gx550" ? "GX 550 preset" : "F-150 preset"}
+                </strong>
+                <span>{RIG_PRESET_FORMS[preset].name}</span>
+              </button>
+            ))}
             <button
               type="button"
-              className={!rigUseCustomDraft ? "selected" : ""}
-              onClick={() => setRigUseCustomDraft(false)}
-            >
-              <strong>Real-rig preset</strong>
-              <span>2017 F-150 + 2021 Expedition 2.0</span>
-            </button>
-            <button
-              type="button"
-              className={rigUseCustomDraft ? "selected" : ""}
-              onClick={() => setRigUseCustomDraft(true)}
+              className={rigSelectionDraft === "custom" ? "selected" : ""}
+              onClick={() => setRigSelectionDraft("custom")}
             >
               <strong>Custom rig</strong>
               <span>One locally saved profile</span>
@@ -4125,16 +4185,16 @@ export function BackingCoachApp() {
               </span>
             </label>
             <label className="wide-field">
-              Custom rig name
+              Rig profile name
               <input
-                value={rigDraft.name}
+                value={rigDraftForDisplay.name}
                 onChange={(event) =>
                   setRigDraft((current) => ({
                     ...current,
                     name: event.target.value,
                   }))
                 }
-                disabled={!rigUseCustomDraft}
+                disabled={rigSelectionDraft !== "custom"}
               />
             </label>
             {[
@@ -4158,14 +4218,16 @@ export function BackingCoachApp() {
                     type="number"
                     min="1"
                     step="0.1"
-                    value={rigDraft[key as keyof RigForm] as number}
+                    value={
+                      rigDraftForDisplay[key as keyof RigForm] as number
+                    }
                     onChange={(event) =>
                       setRigDraft((current) => ({
                         ...current,
                         [key]: Number(event.target.value),
                       }))
                     }
-                    disabled={!rigUseCustomDraft}
+                    disabled={rigSelectionDraft !== "custom"}
                   />
                   <i>{unit}</i>
                 </span>
@@ -4188,12 +4250,12 @@ export function BackingCoachApp() {
                   0.1,
                   2,
                 );
-                const appliedRig = rigUseCustomDraft
+                const appliedRig = rigSelectionDraft === "custom"
                   ? sanitizeRigForm(rigDraft)
                   : customRig;
                 setMaxSteeringWheelTurnsPerSecond(appliedRate);
-                setUseCustomRig(rigUseCustomDraft);
-                if (rigUseCustomDraft) {
+                setRigSelection(rigSelectionDraft);
+                if (rigSelectionDraft === "custom") {
                   setRigDraft(appliedRig);
                   setCustomRig(appliedRig);
                 }
@@ -4210,7 +4272,7 @@ export function BackingCoachApp() {
                       cuesOn,
                       soundOn,
                       maxSteeringWheelTurnsPerSecond: appliedRate,
-                      useCustomRig: rigUseCustomDraft,
+                      rigSelection: rigSelectionDraft,
                       customRig: appliedRig,
                     } satisfies SavedSettings),
                   );
@@ -4226,7 +4288,7 @@ export function BackingCoachApp() {
               className="quiet-button"
               type="button"
               onClick={() => setRigDraft(DEFAULT_RIG_FORM)}
-              disabled={!rigUseCustomDraft}
+              disabled={rigSelectionDraft !== "custom"}
             >
               Restore custom defaults
             </button>

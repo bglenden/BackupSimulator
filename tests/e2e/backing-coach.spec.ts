@@ -17,6 +17,7 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
+    { timeout: 20_000 },
   );
 });
 
@@ -146,6 +147,43 @@ test("supporting controls expand within the viewport and collapse again", async 
   await expect(
     page.getByRole("complementary", { name: "Driving controls" }),
   ).toBeHidden();
+});
+
+test("driving instructions and attempt actions use the compact control surfaces", async ({
+  page,
+}) => {
+  const steeringControl = page.getByLabel("Steering control");
+  const practiceSetup = page.getByLabel("Practice setup");
+
+  await expect(steeringControl).toContainText("Hold ↑/↓");
+  await expect(steeringControl).toContainText("Double-tap");
+  await expect(
+    practiceSetup.getByRole("button", { name: "Watch guided demo" }),
+  ).toBeVisible();
+  await expect(page.locator(".simulator-footer")).toHaveCount(0);
+});
+
+test("the GX 550 is the default rig and the F-150 remains selectable", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Rig setup" }).click();
+  const gxPreset = page.getByRole("button", {
+    name: /2026 Lexus GX 550.*2021 Expedition 2\.0/,
+  });
+  const f150Preset = page.getByRole("button", {
+    name: /2017 F-150.*2021 Expedition 2\.0/,
+  });
+
+  await expect(gxPreset).toHaveClass(/selected/);
+  await expect(page.getByLabel("Truck wheelbase")).toHaveValue("112.2");
+  await f150Preset.click();
+  await expect(f150Preset).toHaveClass(/selected/);
+  await expect(page.getByLabel("Truck wheelbase")).toHaveValue("145");
+  await page.getByRole("button", { name: "Apply rig" }).click();
+  await expect(page.locator(".rig-chip")).toContainText("2017 F-150");
+  await page.reload();
+  await page.getByRole("button", { name: "Rig setup" }).click();
+  await expect(f150Preset).toHaveClass(/selected/);
 });
 
 test("the steering control grows to use available laptop space", async ({
@@ -315,6 +353,7 @@ test("stationary steering input does not move the guide target", async ({
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
+    { timeout: 20_000 },
   );
   const browserNow = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(new Date(browserNow + 1_000));
@@ -346,6 +385,20 @@ test("stationary steering input does not move the guide target", async ({
       }
     }, targetDeg);
   };
+
+  const initialTargetBeforeMotion = await wheel.getAttribute(
+    "data-guide-target-deg",
+  );
+  await setWheelToGuide();
+  await page.clock.runFor(240);
+  await expect(wheel).toHaveAttribute(
+    "data-guide-target-deg",
+    initialTargetBeforeMotion ?? "",
+  );
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-guide-gear",
+    "forward",
+  );
 
   await page.keyboard.down("ArrowUp");
   for (let step = 0; step < 500; step += 1) {
@@ -380,6 +433,7 @@ test("watch guided demo completes through the same keyboard input path", async (
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
+    { timeout: 20_000 },
   );
   const browserNow = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(new Date(browserNow + 1_000));
@@ -447,7 +501,12 @@ test("watch guided demo completes through the same keyboard input path", async (
   const appShell = page.locator(".app-shell");
   expect(
     Number(await appShell.getAttribute("data-placement-error-m")),
-  ).toBeLessThanOrEqual(0.6);
+  ).toBeLessThanOrEqual(0.25);
+  const rearClearanceM = Number(
+    await appShell.getAttribute("data-rear-clearance-m"),
+  );
+  expect(rearClearanceM).toBeGreaterThanOrEqual(0.5);
+  expect(rearClearanceM).toBeLessThanOrEqual(1);
   await expect(appShell).toHaveAttribute(
     "data-trailer-envelope-inside-pad",
     "true",

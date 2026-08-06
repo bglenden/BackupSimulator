@@ -123,7 +123,6 @@ input:disabled {
 .eyebrow,
 .status-copy,
 .rig-chip,
-.simulator-footer p,
 .wheel-guide-readout,
 .telemetry-card p,
 .telemetry-card span,
@@ -541,27 +540,11 @@ input:disabled {
   accent-color: var(--orange);
 }
 
-.simulator-footer {
-  min-height: 43px;
-  padding: 8px 15px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  border-top: 1px solid rgba(111, 99, 80, 0.14);
-  color: var(--ink-soft);
-}
-
-.simulator-footer p {
-  font-size: 10px;
-  font-weight: 620;
-}
-
-.simulator-footer-actions {
+.ribbon-actions {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 14px;
+  gap: 8px;
 }
 
 .details-toggle {
@@ -975,6 +958,24 @@ kbd {
   background: #27342d;
   transform-origin: center;
   transition: transform 45ms linear;
+}
+
+.direct-drive-hint {
+  margin: 0 7px 3px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(94, 87, 73, 0.14);
+  color: var(--ink-soft);
+  font-size: 7px;
+  font-weight: 680;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.direct-drive-hint kbd {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0 3px;
+  font-size: 7px;
 }
 
 @keyframes guide-marker-pulse {
@@ -1545,8 +1546,21 @@ kbd {
 }
 
 @media (max-width: 1120px) {
+  .setup-ribbon {
+    min-height: 94px;
+    align-content: center;
+    flex-wrap: wrap;
+  }
+
+  .ribbon-actions {
+    width: 100%;
+    padding-top: 6px;
+    justify-content: flex-end;
+    border-top: 1px solid rgba(111, 99, 80, 0.12);
+  }
+
   .workspace {
-    height: calc(100svh - 162px);
+    height: calc(100svh - 200px);
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) 186px;
     gap: 9px;
@@ -1661,7 +1675,7 @@ kbd {
   }
 
   .setup-ribbon {
-    overflow-x: auto;
+    overflow: visible;
   }
 
   .rig-chip {
@@ -1670,7 +1684,7 @@ kbd {
 
   .workspace {
     min-height: 0;
-    height: calc(100svh - 174px);
+    height: calc(100svh - 218px);
   }
 
   .simulator-card {
@@ -1748,16 +1762,6 @@ kbd {
 
   .canvas-wrap {
     min-height: 0;
-  }
-
-  .simulator-footer {
-    min-height: 36px;
-    padding: 5px 10px;
-    gap: 8px;
-  }
-
-  .simulator-footer-actions {
-    gap: 8px;
   }
 
   .details-toggle {

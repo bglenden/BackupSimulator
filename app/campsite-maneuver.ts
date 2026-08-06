@@ -210,6 +210,38 @@ const CANONICAL_WARM_STARTS: readonly SmoothControlPlan[] = Object.freeze([
       0.9600005185149,
     ]),
   },
+  // Low-articulation solution normalized into default-rig coordinates.
+  // scaleWarmStartForRig maps it back to each configured rig before the
+  // planner re-integrates, matches, and certifies the complete maneuver.
+  {
+    setupLengthM: 26.804751151592367,
+    setupControlPoints: Object.freeze([
+      0,
+      0.6725337302266864,
+      -0.067955242374616,
+      -0.6847400807894468,
+      0.10997034871521383,
+      0.25773189944368996,
+      0.6123691029583072,
+      0.23105631243207558,
+      -0.47140270802981377,
+      -0.774939603338658,
+    ]),
+    pulloutStraightM: 0,
+    pulloutLengthM: 16.300875216060604,
+    pulloutControlPoints: Object.freeze([
+      -0.2431171483355536,
+      -0.6119647529757168,
+      -0.772232260068135,
+      -0.6432284691032009,
+      -0.8676543741426448,
+      -0.6530838508245944,
+      -0.6092477431474659,
+      -0.6403791214263003,
+      0.43623819823597804,
+      1.013702049002917,
+    ]),
+  },
 ]);
 
 function isFiniteState(state: RigState): boolean {
@@ -664,12 +696,36 @@ function scaleWarmStartForRig(
     config.truck.rearAxleToHitchM +
     config.trailer.hitchToAxleM;
   const scale = clamp(configuredSpan / defaultSpan, 0.72, 1.35);
+  const defaultRoadWheelLimitRad = degreesToRadians(
+    DEFAULT_RIG_CONFIG.steering.maxRoadWheelAngleDeg,
+  );
+  const configuredRoadWheelLimitRad = degreesToRadians(
+    config.steering.maxRoadWheelAngleDeg,
+  );
+  // Preserve dimensionless heading evolution when the path length, wheelbase,
+  // and available road-wheel lock change by different proportions.
+  const dimensionlessCurvatureScale =
+    config.truck.wheelbaseM /
+    (DEFAULT_RIG_CONFIG.truck.wheelbaseM * scale);
+  const scaleControls = (
+    controls: readonly number[],
+  ): number[] =>
+    controls.map((control) =>
+      clamp(
+        Math.atan(
+          dimensionlessCurvatureScale *
+            Math.tan(control * defaultRoadWheelLimitRad),
+        ) / configuredRoadWheelLimitRad,
+        -1.05,
+        1.05,
+      ),
+    );
   return {
     setupLengthM: plan.setupLengthM * scale,
-    setupControlPoints: [...plan.setupControlPoints],
+    setupControlPoints: scaleControls(plan.setupControlPoints),
     pulloutStraightM: plan.pulloutStraightM,
     pulloutLengthM: plan.pulloutLengthM * scale,
-    pulloutControlPoints: [...plan.pulloutControlPoints],
+    pulloutControlPoints: scaleControls(plan.pulloutControlPoints),
   };
 }
 

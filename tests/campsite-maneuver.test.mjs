@@ -37,9 +37,25 @@ const {
   degreesToRadians,
   getRigBodyPolygons,
   getRigCollisions,
+  inchesToMetres,
   pointInPolygon,
   rigSelfIntersects,
 } = model;
+
+const GX_550_EXPEDITION_2_CONFIG = {
+  ...DEFAULT_RIG_CONFIG,
+  truck: {
+    wheelbaseM: inchesToMetres(112.2),
+    rearAxleToHitchM: inchesToMetres(51.7),
+    rearAxleToFrontBumperM: inchesToMetres(197.05 - 47.05),
+    rearAxleToRearBumperM: inchesToMetres(47.05),
+    bodyWidthM: inchesToMetres(77.95),
+  },
+  steering: {
+    steeringRatio: 17.65,
+    maxRoadWheelAngleDeg: 32.63,
+  },
+};
 
 function requestFor(side, difficulty = "learn") {
   // This is the current app mapping: passenger is sideSign -1 and its pad is
@@ -437,6 +453,81 @@ test("a modest custom-rig change is refined and re-certified", () => {
   if (!result.ok) return;
   assert.ok(result.maneuver.certificate.minimumDrivableMarginM >= 0.1);
   assert.ok(result.maneuver.certificate.finalPositionErrorM < 0.08);
+});
+
+test("the GX 550 and Expedition 2.0 reach the deeper campsite target", () => {
+  const side = "driver";
+  const sideSign = 1;
+  const padFarY = 14 + sideSign * (7.4 / 2 + 12.5);
+  const request = {
+    ...requestFor(side),
+    config: GX_550_EXPEDITION_2_CONFIG,
+    obstacles: obstaclesFor("learn", side),
+    targetTrailerPose: {
+      position: {
+        x: 23.5,
+        y:
+          padFarY -
+          sideSign *
+            (0.75 +
+              GX_550_EXPEDITION_2_CONFIG.trailer.axleToBodyRearM),
+      },
+      headingRad: -sideSign * Math.PI * 0.5,
+    },
+  };
+
+  const result = planCampsiteManeuver(request);
+  assert.equal(
+    result.ok,
+    true,
+    result.ok ? undefined : `${result.reason}: ${result.message}`,
+  );
+  if (!result.ok) return;
+
+  const { certificate, endState, samples } = result.maneuver;
+  assert.ok(certificate.minimumDrivableMarginM >= 0.1);
+  assert.ok(certificate.minimumObstacleClearanceM >= 0.15);
+  assert.ok(
+    certificate.maximumAbsArticulationRad < degreesToRadians(34),
+    `GX articulation should retain several degrees of certified reserve, got ${
+      certificate.maximumAbsArticulationRad * 180 / Math.PI
+    } deg`,
+  );
+  assert.ok(certificate.handoffPositionMismatchM <= 0.04);
+  assert.ok(
+    certificate.handoffHeadingMismatchRad <= degreesToRadians(1),
+  );
+
+  const setup = samples.filter(
+    (sample) => sample.phase === "setup" && sample.gear === "forward",
+  );
+  const awayCoordinates = setup.map(
+    (sample) => sideSign * (14 - sample.trailerRearCenter.y),
+  );
+  const peakAwayM = Math.max(...awayCoordinates);
+  assert.ok(peakAwayM >= 0.35);
+  assert.ok(
+    peakAwayM - (awayCoordinates.at(-1) ?? 0) >= 0.25,
+  );
+
+  const error = computeTrailerPlacementError(
+    endState,
+    request.targetTrailerPose,
+    GX_550_EXPEDITION_2_CONFIG,
+  );
+  assert.ok(error.distanceM < 0.08);
+  assert.ok(Math.abs(error.headingRad) < degreesToRadians(1));
+  assert.ok(
+    samples.every(
+      (sample) =>
+        getRigCollisions(
+          sample.state,
+          request.obstacles,
+          GX_550_EXPEDITION_2_CONFIG,
+        ).length === 0 &&
+        !rigSelfIntersects(sample.state, GX_550_EXPEDITION_2_CONFIG),
+    ),
+  );
 });
 
 test("one certified maneuver clears both sides of every campsite difficulty", () => {
