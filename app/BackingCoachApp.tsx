@@ -176,8 +176,9 @@ const MAXIMUM_PARKED_POSITION_ERROR_M = 0.25;
 const MAXIMUM_PARKED_HEADING_ERROR_DEG = 8;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
-const FAST_SPEED_MULTIPLIER = 1.8;
+const FAST_SPEED_MULTIPLIER = 2.8;
 const DOUBLE_TAP_WINDOW_MS = 380;
+const GUIDE_TARGET_TURNS_PER_SECOND = 0.12;
 const GUIDED_DEMO_STEERING_DEADBAND_DEG = 1.5;
 const GUIDED_DEMO_DRIVE_DEADBAND_DEG = 2;
 
@@ -1972,6 +1973,8 @@ export function BackingCoachApp() {
     incident: false,
     attemptCompleted: false,
   });
+  const rawGuideWheelTargetDegRef = useRef(0);
+  const smoothGuideWheelTargetDegRef = useRef(0);
   const attemptCompletedRef = useRef(false);
   const blockedRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -2191,6 +2194,8 @@ export function BackingCoachApp() {
     setRigState(initial);
     wheelDegRef.current = 0;
     setWheelDeg(0);
+    rawGuideWheelTargetDegRef.current = 0;
+    smoothGuideWheelTargetDegRef.current = 0;
     steeringKeyDirectionRef.current = 0;
     guidedDemoHeldSteeringCodeRef.current = null;
     lastDirectionRef.current = 1;
@@ -2457,6 +2462,32 @@ export function BackingCoachApp() {
       const deltaSeconds = Math.min(0.08, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
+      const nextGuideWheelTargetDeg =
+        guidedDemoActiveRef.current
+          ? moveToward(
+              smoothGuideWheelTargetDegRef.current,
+              rawGuideWheelTargetDegRef.current,
+              Math.min(
+                maxSteeringWheelTurnsPerSecond,
+                GUIDE_TARGET_TURNS_PER_SECOND,
+              ) *
+                360 *
+                deltaSeconds,
+            )
+          : rawGuideWheelTargetDegRef.current;
+      if (
+        Math.abs(
+          nextGuideWheelTargetDeg -
+            smoothGuideWheelTargetDegRef.current,
+        ) > 1e-6
+      ) {
+        smoothGuideWheelTargetDegRef.current =
+          nextGuideWheelTargetDeg;
+        guidedDemoGuidanceRef.current.targetWheelDeg =
+          nextGuideWheelTargetDeg;
+        simulatorDirty = true;
+      }
+
       guidedDemoControlStepRef.current();
 
       if (!blockedRef.current) {
@@ -2511,6 +2542,12 @@ export function BackingCoachApp() {
           }
         }
 
+        // A sparse frame may contain the instant when the wheel catches the
+        // guide marker. Re-run the same UI controller after steering so it
+        // can press the drive key in this frame only if the final wheel
+        // position is inside the normal motion tolerance.
+        guidedDemoControlStepRef.current();
+
         let baseCreepSpeedMps =
           mode === "guided" || recoveryRef.current
             ? coachingCreepSpeedMps(
@@ -2549,11 +2586,13 @@ export function BackingCoachApp() {
           targetSpeed === 0 || Math.sign(targetSpeed) !== Math.sign(speedRef.current)
             ? 3.2
             : 1.25;
-        speedRef.current = moveToward(
-          speedRef.current,
-          targetSpeed,
-          rate * deltaSeconds,
-        );
+        speedRef.current = fastDrivingRef.current
+          ? targetSpeed
+          : moveToward(
+              speedRef.current,
+              targetSpeed,
+              rate * deltaSeconds,
+            );
 
         if (Math.abs(speedRef.current) > 0.002) {
           const previous = rigStateRef.current;
@@ -3454,7 +3493,7 @@ export function BackingCoachApp() {
         )
       : maneuverGuideSample.steeringWheelDeg
     : undefined;
-  const guideWheelTargetDeg = recoveryActive
+  const rawGuideWheelTargetDeg = recoveryActive
     ? (recoveryControl?.steeringWheelDeg ?? 0)
     : maneuverGuideWheelTargetDeg !== undefined
       ? maneuverGuideWheelTargetDeg
@@ -3463,6 +3502,12 @@ export function BackingCoachApp() {
       : setupReached
         ? (ghostPath.backingSteeringWheelDeg[0] ?? 0)
         : setupGuideWheelDeg;
+  useLayoutEffect(() => {
+    rawGuideWheelTargetDegRef.current = rawGuideWheelTargetDeg;
+  }, [rawGuideWheelTargetDeg]);
+  const guideWheelTargetDeg = guidedDemoActive
+    ? smoothGuideWheelTargetDegRef.current
+    : rawGuideWheelTargetDeg;
   const guideGear = recoveryActive
     ? recoveryControl?.gear
     : setupReached &&
@@ -3791,6 +3836,9 @@ export function BackingCoachApp() {
 
     const steeringErrorDeg =
       guidance.targetWheelDeg - wheelDegRef.current;
+    const guideTargetLagDeg =
+      rawGuideWheelTargetDegRef.current -
+      guidance.targetWheelDeg;
     const nextSteeringCode =
       Math.abs(steeringErrorDeg) <=
       GUIDED_DEMO_STEERING_DEADBAND_DEG
@@ -3802,7 +3850,9 @@ export function BackingCoachApp() {
 
     const nextDriveCode =
       Math.abs(steeringErrorDeg) >
-      GUIDED_DEMO_DRIVE_DEADBAND_DEG
+        GUIDED_DEMO_DRIVE_DEADBAND_DEG ||
+      Math.abs(guideTargetLagDeg) >
+        GUIDED_DEMO_DRIVE_DEADBAND_DEG
         ? null
         : guidance.gear === "forward"
           ? "ArrowUp"
@@ -3811,8 +3861,10 @@ export function BackingCoachApp() {
             : null;
     const canUseFastMotion =
       guidedDemoFast &&
-      Math.abs(guidance.targetWheelDeg) <= 24 &&
-      Math.abs(steeringErrorDeg) <= 12;
+      Math.abs(steeringErrorDeg) <=
+        GUIDED_DEMO_DRIVE_DEADBAND_DEG &&
+      Math.abs(guideTargetLagDeg) <=
+        GUIDED_DEMO_DRIVE_DEADBAND_DEG;
     setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
   }, [
     guidedDemoFast,

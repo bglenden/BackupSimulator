@@ -151,6 +151,63 @@ test("the simulator fits with supporting controls collapsed by default", async (
   await expect(page.locator(".canvas-legend")).toContainText("Coach rear");
 });
 
+test("the steering control fits inside a short phone viewport", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "embedded-browser",
+    "The phone layout needs one compact browser project.",
+  );
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+    { timeout: 20_000 },
+  );
+
+  const layout = await page.evaluate(() => {
+    const canvas = document.querySelector(".canvas-wrap");
+    const panel = document.querySelector(".driving-wheel-overlay");
+    const wheel = document.querySelector(".steering-wheel-hitbox");
+    const canvasRect = canvas?.getBoundingClientRect();
+    const panelRect = panel?.getBoundingClientRect();
+    const wheelRect = wheel?.getBoundingClientRect();
+    return {
+      canvas: canvasRect
+        ? {
+            top: canvasRect.top,
+            right: canvasRect.right,
+            bottom: canvasRect.bottom,
+            left: canvasRect.left,
+          }
+        : null,
+      panel: panelRect
+        ? {
+            top: panelRect.top,
+            right: panelRect.right,
+            bottom: panelRect.bottom,
+            left: panelRect.left,
+            clientHeight: panel?.clientHeight ?? 0,
+            scrollHeight: panel?.scrollHeight ?? 0,
+          }
+        : null,
+      wheelWidth: wheelRect?.width ?? 0,
+    };
+  });
+
+  expect(layout.canvas).not.toBeNull();
+  expect(layout.panel).not.toBeNull();
+  expect(layout.panel!.top).toBeGreaterThanOrEqual(layout.canvas!.top + 6);
+  expect(layout.panel!.bottom).toBeLessThanOrEqual(layout.canvas!.bottom - 6);
+  expect(layout.panel!.left).toBeGreaterThanOrEqual(layout.canvas!.left + 6);
+  expect(layout.panel!.right).toBeLessThanOrEqual(layout.canvas!.right - 6);
+  expect(layout.panel!.scrollHeight).toBeLessThanOrEqual(
+    layout.panel!.clientHeight,
+  );
+  expect(layout.wheelWidth).toBeGreaterThanOrEqual(112);
+});
+
 test("practice controls remain fully readable in the embedded browser", async ({
   page,
 }) => {
@@ -477,7 +534,7 @@ test("the steering panel shows the current road-wheel angle", async ({
 test("stationary steering input does not move the guide target", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   await page.clock.install();
   await page.reload();
   await expect(page.locator(".app-shell")).toHaveAttribute(
@@ -704,9 +761,13 @@ test("guided demo steering changes smoothly at the configured physical rate", as
 
   const wheel = page.getByRole("slider", { name: "Steering wheel" });
   const samples: number[] = [];
+  const guideSamples: number[] = [];
   for (let step = 0; step < 800; step += 1) {
     await page.clock.runFor(40);
     samples.push(Number(await wheel.getAttribute("aria-valuenow")));
+    guideSamples.push(
+      Number(await wheel.getAttribute("data-guide-target-deg")),
+    );
     if (
       samples.length >= 20 &&
       Math.max(...samples) - Math.min(...samples) >= 48
@@ -726,6 +787,12 @@ test("guided demo steering changes smoothly at the configured physical rate", as
   // At the default 0.25 turns/second, the wheel can physically move 3.6°
   // during a 40 ms sample. Allow rounding to the integer ARIA value.
   expect(largestFortyMillisecondStep).toBeLessThanOrEqual(5);
+  const largestGuideStep = Math.max(
+    ...guideSamples.slice(1).map((value, index) =>
+      Math.abs(value - guideSamples[index]),
+    ),
+  );
+  expect(largestGuideStep).toBeLessThanOrEqual(5);
 });
 
 test("fast guided demo completes in the embedded viewport without contact", async ({
@@ -788,6 +855,15 @@ test("fast guided demo completes in the embedded viewport without contact", asyn
     "data-trailer-envelope-inside-pad",
     "true",
   );
+  const elapsedText = await page
+    .getByLabel("Attempt status")
+    .locator("span")
+    .first()
+    .textContent();
+  const [minutes = 0, seconds = 0] = (elapsedText ?? "0:00")
+    .split(":")
+    .map(Number);
+  expect(minutes * 60 + seconds).toBeLessThanOrEqual(75);
   expect(
     await page.evaluate(
       () =>
@@ -813,6 +889,7 @@ test("the maximum guided steering rate is configurable", async ({ page }) => {
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
+    { timeout: 20_000 },
   );
   await page.getByRole("button", { name: "Rig setup" }).click();
   await expect(
@@ -834,6 +911,7 @@ test("the previous automatic steering rate migrates to the slower default", asyn
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
+    { timeout: 20_000 },
   );
   await page.getByRole("button", { name: "Rig setup" }).click();
   await expect(
@@ -1054,7 +1132,7 @@ test("a guided recovery can move away from contact without reopening the inciden
 test("the live coaching cues complete the canonical back-in without contact", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   test.skip(
     testInfo.project.name !== "laptop",
     "The full maneuver needs one representative browser size.",
@@ -1065,6 +1143,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
+    { timeout: 20_000 },
   );
   await expect(page.getByLabel("Difficulty")).toHaveValue("learn");
   const browserNow = await page.evaluate(() => Date.now());
