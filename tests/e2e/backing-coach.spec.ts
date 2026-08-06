@@ -410,8 +410,22 @@ test("watch guided demo completes through the same keyboard input path", async (
   }
 
   await expect(phase).toHaveText("Placement ready");
+  const appShell = page.locator(".app-shell");
+  expect(
+    Number(await appShell.getAttribute("data-placement-error-m")),
+  ).toBeLessThanOrEqual(0.6);
+  await expect(appShell).toHaveAttribute(
+    "data-trailer-envelope-inside-pad",
+    "true",
+  );
+  await expect(
+    page.locator(".simulator-status .status-copy"),
+  ).toContainText("rear is at the target");
+  await expect(
+    page.locator(".simulator-status .status-copy"),
+  ).not.toContainText("hold ↓");
   await expect(page.locator(".incident-banner")).toHaveCount(0);
-  await expect(page.locator(".app-shell")).toHaveAttribute(
+  await expect(appShell).toHaveAttribute(
     "data-guided-demo-active",
     "false",
   );

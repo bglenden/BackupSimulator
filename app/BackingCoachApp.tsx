@@ -170,6 +170,8 @@ const WELCOME_KEY = "backing-coach-welcome-v1";
 const WORLD = { minX: 0, maxX: 44, minY: -2.5, maxY: 30.5 };
 const SIMULATOR_CAMERA = { ...WORLD, minX: 2 };
 const TARGET_REAR_CLEARANCE_M = 1.6;
+const MAXIMUM_PARKED_POSITION_ERROR_M = 0.6;
+const MAXIMUM_PARKED_HEADING_ERROR_DEG = 8;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 1.8;
@@ -633,7 +635,11 @@ function trailerInsidePad(
 ): boolean {
   const bodies = getRigBodyPolygons(state, config);
   const tolerance = 0.06;
-  return [bodies.trailer, bodies.trailerWheels].every((polygon) =>
+  return [
+    bodies.trailer,
+    bodies.trailerWheels,
+    ...bodies.trailerTongue,
+  ].every((polygon) =>
     polygon.every(
       (point) =>
         point.x >= scenario.pad.x - tolerance &&
@@ -641,6 +647,22 @@ function trailerInsidePad(
         point.y >= scenario.pad.y - tolerance &&
         point.y <= scenario.pad.y + scenario.pad.height + tolerance,
     ),
+  );
+}
+
+function trailerRearTargetErrorM(
+  state: RigState,
+  scenario: Scenario,
+  config: RigConfig,
+): number {
+  const actualRear = getTrailerRearCenterPoint(state, config);
+  const targetRear = localPointToWorld(
+    { x: -config.trailer.axleToBodyRearM, y: 0 },
+    scenario.targetPose,
+  );
+  return Math.hypot(
+    actualRear.x - targetRear.x,
+    actualRear.y - targetRear.y,
   );
 }
 
@@ -661,9 +683,13 @@ function scoreAttempt(
   positionErrorM: number;
 } {
   const error = computeTrailerPlacementError(state, scenario.targetPose, config);
+  const rearTargetErrorM = trailerRearTargetErrorM(state, scenario, config);
   const alignmentDeg = Math.abs(radiansToDegrees(error.headingRad));
   const inside = trailerInsidePad(state, scenario, config);
-  const success = inside && alignmentDeg <= 8;
+  const success =
+    inside &&
+    rearTargetErrorM <= MAXIMUM_PARKED_POSITION_ERROR_M &&
+    alignmentDeg <= MAXIMUM_PARKED_HEADING_ERROR_DEG;
   const clearancePenalty =
     Number.isFinite(metrics.minimumClearanceM) &&
     metrics.minimumClearanceM < 0.45
@@ -672,7 +698,7 @@ function scoreAttempt(
   const raw =
     100 -
     alignmentDeg * 1.5 -
-    error.distanceM * 11 -
+    rearTargetErrorM * 11 -
     metrics.pullUps * 2 -
     metrics.collisions * 14 -
     Math.max(0, metrics.maximumHitchAngleDeg - 30) * 0.45 -
@@ -681,7 +707,7 @@ function scoreAttempt(
     success,
     score: Math.round(clamp(success ? raw : Math.min(raw, 69), 0, 100)),
     alignmentDeg,
-    positionErrorM: error.distanceM,
+    positionErrorM: rearTargetErrorM,
   };
 }
 
@@ -3085,10 +3111,22 @@ export function BackingCoachApp() {
     scenario.targetPose,
     rigConfig,
   );
+  const rearTargetErrorM = trailerRearTargetErrorM(
+    displayedState,
+    scenario,
+    rigConfig,
+  );
+  const fullTrailerInsidePad = trailerInsidePad(
+    displayedState,
+    scenario,
+    rigConfig,
+  );
   const placementIsReady =
     !scenario.tutorial &&
-    trailerInsidePad(displayedState, scenario, rigConfig) &&
-    Math.abs(radiansToDegrees(placementError.headingRad)) <= 8;
+    fullTrailerInsidePad &&
+    rearTargetErrorM <= MAXIMUM_PARKED_POSITION_ERROR_M &&
+    Math.abs(radiansToDegrees(placementError.headingRad)) <=
+      MAXIMUM_PARKED_HEADING_ERROR_DEG;
   const readyToFinish = placementIsReady && direction === 0;
 
   const phase = tutorialActive
@@ -3142,6 +3180,12 @@ export function BackingCoachApp() {
           : `turn the wheel ${recoveryControl.steeringWheelDeg > 0 ? "left" : "right"} to ${wheelTurns.toFixed(1)} turns`;
       return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then hold ${recoveryControl.gear === "forward" ? "↑" : "↓"}. Release when the next step appears.`;
     }
+    if (readyToFinish) {
+      return "The entire trailer is on the pad and its rear is at the target. Finish the attempt.";
+    }
+    if (placementIsReady) {
+      return "The entire trailer is on the pad and its rear is at the target. Release ↓ and stop here.";
+    }
     if (hasReversed && maneuverGuideSample) {
       const targetTurns = Math.abs(guideWheelTargetDeg / 360);
       const wheelInstruction =
@@ -3176,12 +3220,6 @@ export function BackingCoachApp() {
         return `Begin the scoop with a modest turn away from the ${scenario.side} side campsite.`;
       }
       return `Steer gently back toward the ${scenario.side} side campsite so the truck is nearly straight and the trailer favors the entrance.`;
-    }
-    if (readyToFinish) {
-      return "The trailer is aligned and fully on the pad. Stop here and finish the attempt.";
-    }
-    if (placementIsReady) {
-      return "The trailer is aligned and fully on the pad. Release ↓ and stop here.";
     }
     const targetTurns = Math.abs(backingGuideWheelDeg / 360);
     const targetDirection =
@@ -3395,6 +3433,10 @@ export function BackingCoachApp() {
       className="app-shell"
       data-ready={settingsLoaded && historyLoaded ? "true" : "false"}
       data-guided-demo-active={guidedDemoActive ? "true" : "false"}
+      data-placement-error-m={rearTargetErrorM.toFixed(3)}
+      data-trailer-envelope-inside-pad={
+        fullTrailerInsidePad ? "true" : "false"
+      }
     >
       <header className="topbar">
         <div className="brand-lockup">
