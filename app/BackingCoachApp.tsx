@@ -169,6 +169,7 @@ const HISTORY_KEY = "backing-coach-history-v1";
 const WELCOME_KEY = "backing-coach-welcome-v1";
 const WORLD = { minX: 0, maxX: 44, minY: -2.5, maxY: 30.5 };
 const SIMULATOR_CAMERA = { ...WORLD, minX: 2 };
+const TARGET_REAR_CLEARANCE_M = 1.6;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 1.8;
@@ -429,6 +430,7 @@ function makeScenario(
   difficulty: Difficulty,
   side: BackingSide,
   tutorial: boolean,
+  config: RigConfig,
 ): Scenario {
   const sideSign: 1 | -1 = side === "driver" ? 1 : -1;
   const roadCenterY = 14;
@@ -446,7 +448,10 @@ function makeScenario(
     width: geometry.padWidth,
     height: Math.abs(farY - entranceY),
   };
-  const targetY = roadCenterY + sideSign * 10.9;
+  const targetY =
+    farY -
+    sideSign *
+      (TARGET_REAR_CLEARANCE_M + config.trailer.axleToBodyRearM);
   const targetPose: Pose = {
     position: { x: padCenterX, y: targetY },
     headingRad: -sideSign * Math.PI * 0.5,
@@ -1699,8 +1704,8 @@ export function BackingCoachApp() {
     ? customRig.name || "Custom rig"
     : "2017 F-150 + 2021 Expedition 2.0";
   const scenario = useMemo(
-    () => makeScenario(difficulty, side, tutorialActive),
-    [difficulty, side, tutorialActive],
+    () => makeScenario(difficulty, side, tutorialActive, rigConfig),
+    [difficulty, rigConfig, side, tutorialActive],
   );
   const ghostPath = useMemo(
     () =>

@@ -125,6 +125,8 @@ interface SmoothControlPlan {
   readonly setupLengthM: number;
   /** Passenger-side normalized steering controls; driver side mirrors them. */
   readonly setupControlPoints: readonly number[];
+  /** Straight pull-out distance before the curved leg begins. */
+  readonly pulloutStraightM: number;
   readonly pulloutLengthM: number;
   readonly pulloutControlPoints: readonly number[];
 }
@@ -132,7 +134,7 @@ interface SmoothControlPlan {
 interface SpatialLeg {
   readonly states: readonly RigState[];
   readonly steeringWheelDeg: readonly number[];
-  readonly stepDistanceM: number;
+  readonly stepDistancesM: readonly number[];
 }
 
 interface PlanEvaluation {
@@ -168,6 +170,10 @@ const MAXIMUM_HEADING_ERROR_RAD = degreesToRadians(1);
 const ARTICULATION_RESERVE_RAD = degreesToRadians(7.5);
 const MAXIMUM_STEERING_FRACTION = 0.965;
 const SAMPLE_INTERVAL_SECONDS = 0.12;
+const CANONICAL_TARGET_DEPTH_M = 10.9;
+const ZERO_STEERING_CONTROL_POINTS = Object.freeze(
+  Array<number>(CONTROL_POINT_COUNT).fill(0),
+);
 
 /**
  * Canonical default-rig warm start, generated offline by
@@ -189,6 +195,7 @@ const CANONICAL_WARM_STARTS: readonly SmoothControlPlan[] = Object.freeze([
       -0.177081734384,
       -0.9600005403117,
     ]),
+    pulloutStraightM: 0,
     pulloutLengthM: 15.6288298296611,
     pulloutControlPoints: Object.freeze([
       -0.2568963710878,
@@ -384,7 +391,60 @@ function integrateSpatialLeg(
     states.push(state);
     steeringWheelDeg.push(wheelDeg);
   }
-  return { states, steeringWheelDeg, stepDistanceM };
+  return {
+    states,
+    steeringWheelDeg,
+    stepDistancesM: Array<number>(stepCount).fill(stepDistanceM),
+  };
+}
+
+function integratePulloutLeg(
+  request: CampsiteManeuverRequest,
+  plan: SmoothControlPlan,
+  config: RigConfig,
+  maximumSpatialStepM: number,
+): SpatialLeg {
+  const targetState = alignedTargetState(
+    request.targetTrailerPose,
+    config,
+  );
+  if (plan.pulloutStraightM <= 1e-9) {
+    return integrateSpatialLeg(
+      targetState,
+      plan.pulloutLengthM,
+      plan.pulloutControlPoints,
+      request.side,
+      config,
+      maximumSpatialStepM,
+    );
+  }
+  const straight = integrateSpatialLeg(
+    targetState,
+    plan.pulloutStraightM,
+    ZERO_STEERING_CONTROL_POINTS,
+    request.side,
+    config,
+    maximumSpatialStepM,
+  );
+  const curved = integrateSpatialLeg(
+    straight.states.at(-1) ?? targetState,
+    plan.pulloutLengthM,
+    plan.pulloutControlPoints,
+    request.side,
+    config,
+    maximumSpatialStepM,
+  );
+  return {
+    states: [...straight.states, ...curved.states.slice(1)],
+    steeringWheelDeg: [
+      ...straight.steeringWheelDeg,
+      ...curved.steeringWheelDeg.slice(1),
+    ],
+    stepDistancesM: [
+      ...straight.stepDistancesM,
+      ...curved.stepDistancesM,
+    ],
+  };
 }
 
 function bodyPolygons(state: RigState, config: RigConfig): readonly (readonly Point[])[] {
@@ -607,9 +667,42 @@ function scaleWarmStartForRig(
   return {
     setupLengthM: plan.setupLengthM * scale,
     setupControlPoints: [...plan.setupControlPoints],
+    pulloutStraightM: plan.pulloutStraightM,
     pulloutLengthM: plan.pulloutLengthM * scale,
     pulloutControlPoints: [...plan.pulloutControlPoints],
   };
+}
+
+/**
+ * A deeper target does not require a sharper turn: pull straight forward from
+ * the target to the canonical curve, then follow the already-certified
+ * pull-out. Reversing that construction appends a straight final backing leg.
+ */
+function addTargetDepthToWarmStart(
+  request: CampsiteManeuverRequest,
+  plan: SmoothControlPlan,
+): SmoothControlPlan {
+  const canonicalTarget = {
+    x: request.targetTrailerPose.position.x,
+    y:
+      request.startState.truckRearAxle.y +
+      (request.side === "driver" ? 1 : -1) *
+        CANONICAL_TARGET_DEPTH_M,
+  };
+  const targetForward = headingVector(
+    request.targetTrailerPose.headingRad,
+  );
+  const pulloutStraightM = Math.max(
+    0,
+    dot(
+      subtract(
+        canonicalTarget,
+        request.targetTrailerPose.position,
+      ),
+      targetForward,
+    ),
+  );
+  return { ...plan, pulloutStraightM };
 }
 
 function evaluatePlan(
@@ -626,11 +719,9 @@ function evaluatePlan(
     config,
     spatialStepM,
   );
-  const pullout = integrateSpatialLeg(
-    alignedTargetState(request.targetTrailerPose, config),
-    plan.pulloutLengthM,
-    plan.pulloutControlPoints,
-    request.side,
+  const pullout = integratePulloutLeg(
+    request,
+    plan,
     config,
     spatialStepM,
   );
@@ -787,6 +878,7 @@ function evaluatePlan(
     score:
       violationScore * 1_000_000 +
       plan.setupLengthM +
+      plan.pulloutStraightM +
       plan.pulloutLengthM +
       smoothnessScore * 0.2,
     feasible,
@@ -814,13 +906,17 @@ function planToParameters(plan: SmoothControlPlan): number[] {
   ];
 }
 
-function parametersToPlan(parameters: readonly number[]): SmoothControlPlan {
+function parametersToPlan(
+  parameters: readonly number[],
+  pulloutStraightM: number,
+): SmoothControlPlan {
   return {
     setupLengthM: parameters[0],
     setupControlPoints: [
       0,
       ...parameters.slice(1, CONTROL_POINT_COUNT),
     ],
+    pulloutStraightM,
     pulloutLengthM: parameters[CONTROL_POINT_COUNT],
     pulloutControlPoints: parameters.slice(
       CONTROL_POINT_COUNT + 1,
@@ -848,11 +944,9 @@ function handoffResidual(
     config,
     VERIFIED_SPATIAL_STEP_M,
   );
-  const pullout = integrateSpatialLeg(
-    alignedTargetState(request.targetTrailerPose, config),
-    plan.pulloutLengthM,
-    plan.pulloutControlPoints,
-    request.side,
+  const pullout = integratePulloutLeg(
+    request,
+    plan,
     config,
     VERIFIED_SPATIAL_STEP_M,
   );
@@ -885,6 +979,7 @@ function linearizeHandoff(
   request: CampsiteManeuverRequest,
   parameters: readonly number[],
   residual: readonly number[],
+  pulloutStraightM: number,
 ): number[][] {
   const jacobian = Array.from(
     { length: residual.length },
@@ -902,7 +997,7 @@ function linearizeHandoff(
     if (Math.abs(actualStep) < 1e-12) continue;
     const nextResidual = handoffResidual(
       request,
-      parametersToPlan(perturbed),
+      parametersToPlan(perturbed, pulloutStraightM),
     );
     for (let row = 0; row < residual.length; row += 1) {
       jacobian[row][column] =
@@ -967,7 +1062,7 @@ function matchHandoff(
   let parameters = planToParameters(initialPlan);
   let residual = handoffResidual(
     request,
-    parametersToPlan(parameters),
+    parametersToPlan(parameters, initialPlan.pulloutStraightM),
   );
   for (let iteration = 0; iteration < 12; iteration += 1) {
     if (squaredNorm(residual) < 1e-12) break;
@@ -975,6 +1070,7 @@ function matchHandoff(
       request,
       parameters,
       residual,
+      initialPlan.pulloutStraightM,
     );
     const normal = Array.from(
       { length: residual.length },
@@ -1016,7 +1112,10 @@ function matchHandoff(
       );
       const candidateResidual = handoffResidual(
         request,
-        parametersToPlan(candidate),
+        parametersToPlan(
+          candidate,
+          initialPlan.pulloutStraightM,
+        ),
       );
       if (
         squaredNorm(candidateResidual) + 1e-10 <
@@ -1030,7 +1129,10 @@ function matchHandoff(
     }
     if (!accepted) break;
   }
-  return parametersToPlan(parameters);
+  return parametersToPlan(
+    parameters,
+    initialPlan.pulloutStraightM,
+  );
 }
 
 interface HandoffChart {
@@ -1039,6 +1141,7 @@ interface HandoffChart {
   readonly dependentIndices: readonly number[];
   readonly freeIndices: readonly number[];
   readonly dependentMatrix: readonly (readonly number[])[];
+  readonly pulloutStraightM: number;
 }
 
 /**
@@ -1097,6 +1200,7 @@ function buildHandoffChart(
     request,
     parameters,
     residual,
+    matched.pulloutStraightM,
   );
   const dependentIndices = selectDependentParameters(jacobian);
   if (!dependentIndices) return null;
@@ -1121,6 +1225,7 @@ function buildHandoffChart(
     dependentIndices,
     freeIndices,
     dependentMatrix,
+    pulloutStraightM: matched.pulloutStraightM,
   };
 }
 
@@ -1174,7 +1279,7 @@ function chartCandidate(
 
   let residual = handoffResidual(
     request,
-    parametersToPlan(parameters),
+    parametersToPlan(parameters, chart.pulloutStraightM),
   );
   for (
     let correction = 0;
@@ -1196,7 +1301,7 @@ function chartCandidate(
       );
       const candidateResidual = handoffResidual(
         request,
-        parametersToPlan(candidate),
+        parametersToPlan(candidate, chart.pulloutStraightM),
       );
       if (
         squaredNorm(candidateResidual) + 1e-12 <
@@ -1218,7 +1323,7 @@ function chartCandidate(
   ) {
     return null;
   }
-  return parametersToPlan(parameters);
+  return parametersToPlan(parameters, chart.pulloutStraightM);
 }
 
 function evaluationViolationRank(
@@ -1296,10 +1401,14 @@ function choosePlan(
 ): PlanEvaluation | null {
   const config = request.config ?? DEFAULT_RIG_CONFIG;
   const initial = CANONICAL_WARM_STARTS.flatMap((warmStart) => {
-    const unscaled = matchHandoff(request, warmStart);
+    const targetAdjusted = addTargetDepthToWarmStart(
+      request,
+      warmStart,
+    );
+    const unscaled = matchHandoff(request, targetAdjusted);
     const scaled = matchHandoff(
       request,
-      scaleWarmStartForRig(warmStart, config),
+      scaleWarmStartForRig(targetAdjusted, config),
     );
     return [
       evaluatePlan(request, unscaled),
@@ -1404,11 +1513,9 @@ function buildVerifiedManeuver(
     config,
     VERIFIED_SPATIAL_STEP_M,
   );
-  const pullout = integrateSpatialLeg(
-    alignedTargetState(request.targetTrailerPose, config),
-    evaluation.plan.pulloutLengthM,
-    evaluation.plan.pulloutControlPoints,
-    request.side,
+  const pullout = integratePulloutLeg(
+    request,
+    evaluation.plan,
     config,
     VERIFIED_SPATIAL_STEP_M,
   );
@@ -1469,8 +1576,10 @@ function buildVerifiedManeuver(
   for (let index = 1; index < setup.states.length; index += 1) {
     const wheelDeg =
       setup.steeringWheelDeg[index] ?? previousWheelDeg;
+    const stepDistanceM =
+      setup.stepDistancesM[index - 1] ?? 0;
     const deltaSeconds = Math.max(
-      setup.stepDistanceM / baseSpeedMps,
+      stepDistanceM / baseSpeedMps,
       Math.abs(wheelDeg - previousWheelDeg) /
         maximumWheelRateDegPerSecond,
     );
@@ -1507,13 +1616,14 @@ function buildVerifiedManeuver(
   for (let index = reverseStepCount - 1; index >= 0; index -= 1) {
     const wheelDeg =
       pullout.steeringWheelDeg[index + 1] ?? previousWheelDeg;
+    const stepDistanceM = pullout.stepDistancesM[index] ?? 0;
     const deltaSeconds = Math.max(
-      pullout.stepDistanceM / baseSpeedMps,
+      stepDistanceM / baseSpeedMps,
       Math.abs(wheelDeg - previousWheelDeg) /
         maximumWheelRateDegPerSecond,
     );
     const reverseSpeedMps =
-      -pullout.stepDistanceM / deltaSeconds;
+      -stepDistanceM / deltaSeconds;
     reverseState = advanceRig(
       reverseState,
       { steeringWheelDeg: wheelDeg, speedMps: reverseSpeedMps },

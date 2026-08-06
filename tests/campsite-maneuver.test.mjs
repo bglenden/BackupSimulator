@@ -82,7 +82,13 @@ function requestFor(side, difficulty = "learn") {
     startState: createRigState({ x: 10, y: 14 }, 0, 0),
     side,
     targetTrailerPose: {
-      position: { x: 23.5, y: 14 + sideSign * 10.9 },
+      position: {
+        x: 23.5,
+        y:
+          padFarY -
+          sideSign *
+            (1.6 + DEFAULT_RIG_CONFIG.trailer.axleToBodyRearM),
+      },
       headingRad: -sideSign * Math.PI * 0.5,
     },
     drivableArea,
@@ -313,6 +319,47 @@ test("the setup is an observable away-then-toward swoop with a continuous handof
   assert.ok(
     previousSiteCoordinate - -handoff.trailerRearCenter.y >= 0.15,
     "the first reverse metre must make visible progress into the campsite",
+  );
+});
+
+test("the trailer rear finishes deep in the pad on a straight final leg", () => {
+  const result = planCampsiteManeuver(requestFor("passenger"));
+  assert.equal(
+    result.ok,
+    true,
+    result.ok ? undefined : `${result.reason}: ${result.message}`,
+  );
+  if (!result.ok) return;
+
+  const finalSample = result.maneuver.samples.at(-1);
+  assert.ok(finalSample);
+  const padFarY = 14 - 7.4 / 2 - 12.5;
+  assert.ok(
+    Math.abs(finalSample.trailerRearCenter.y - padFarY - 1.6) < 0.08,
+    "the trailer rear should stop 1.6 m from the back of the pad",
+  );
+
+  const finalMetre = result.maneuver.samples.filter(
+    (sample) =>
+      sample.gear === "reverse" &&
+      Math.hypot(
+        sample.trailerRearCenter.x -
+          finalSample.trailerRearCenter.x,
+        sample.trailerRearCenter.y -
+          finalSample.trailerRearCenter.y,
+      ) <= 1,
+  );
+  assert.ok(finalMetre.length > 2);
+  assert.ok(
+    finalMetre.every(
+      (sample) =>
+        Math.abs(sample.steeringWheelDeg) < 1e-6 &&
+        Math.abs(
+          sample.state.truckHeadingRad -
+            sample.state.trailerHeadingRad,
+        ) < degreesToRadians(0.2),
+    ),
+    "the final metre should be a straight, aligned backing segment",
   );
 });
 

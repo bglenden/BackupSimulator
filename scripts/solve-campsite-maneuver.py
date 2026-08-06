@@ -20,6 +20,8 @@ from scipy.optimize import least_squares
 WHEELBASE_M = 145 * 0.0254
 HITCH_OFFSET_M = 60 * 0.0254
 TRAILER_HITCH_TO_AXLE_M = 120 * 0.0254
+TRAILER_AXLE_TO_BODY_REAR_M = 46 * 0.0254
+TARGET_REAR_CLEARANCE_M = 1.6
 MAX_ROAD_WHEEL_RAD = 32 * pi / 180
 ARTICULATION_LIMIT_RAD = 37 * pi / 180
 CONTROL_DEGREE = 3
@@ -44,8 +46,8 @@ class Geometry:
 
 GEOMETRIES = {
     "learn": Geometry(7.4, 5.3, 0.34),
-    "practice": Geometry(6.1, 4.4, 0.46),
-    "challenge": Geometry(5.4, 3.65, 0.56),
+    "practice": Geometry(7.4, 4.4, 0.46),
+    "challenge": Geometry(7.4, 3.72, 0.56),
 }
 
 
@@ -209,8 +211,8 @@ def make_drivable_area(geometry: Geometry) -> np.ndarray:
             (pad_minimum_x, pad_far_y),
             (pad_maximum_x, pad_far_y),
             (pad_maximum_x, road_minimum_y),
-            (40, road_minimum_y),
-            (40, road_maximum_y),
+            (44, road_minimum_y),
+            (44, road_maximum_y),
             (0, road_maximum_y),
         ],
         dtype=float,
@@ -299,7 +301,21 @@ def solve(difficulty: str, seed: np.ndarray) -> np.ndarray:
     geometry = GEOMETRIES[difficulty]
     drivable = make_drivable_area(geometry)
     start = np.array([10.0, 14.0, 0.0, 0.0])
-    target = np.array([23.5, 3.1 + HITCH_OFFSET_M + TRAILER_HITCH_TO_AXLE_M, pi / 2, pi / 2])
+    target_trailer_axle_y = (
+        14
+        - geometry.road_width_m / 2
+        - 12.5
+        + TARGET_REAR_CLEARANCE_M
+        + TRAILER_AXLE_TO_BODY_REAR_M
+    )
+    target = np.array(
+        [
+            23.5,
+            target_trailer_axle_y + HITCH_OFFSET_M + TRAILER_HITCH_TO_AXLE_M,
+            pi / 2,
+            pi / 2,
+        ]
+    )
     margin_m = {
         "learn": 0.18,
         "practice": 0.1,
@@ -414,7 +430,21 @@ def audit(difficulty: str, parameters: np.ndarray) -> None:
     geometry = GEOMETRIES[difficulty]
     drivable = make_drivable_area(geometry)
     start = np.array([10.0, 14.0, 0.0, 0.0])
-    target = np.array([23.5, 3.1 + HITCH_OFFSET_M + TRAILER_HITCH_TO_AXLE_M, pi / 2, pi / 2])
+    target_trailer_axle_y = (
+        14
+        - geometry.road_width_m / 2
+        - 12.5
+        + TARGET_REAR_CLEARANCE_M
+        + TRAILER_AXLE_TO_BODY_REAR_M
+    )
+    target = np.array(
+        [
+            23.5,
+            target_trailer_axle_y + HITCH_OFFSET_M + TRAILER_HITCH_TO_AXLE_M,
+            pi / 2,
+            pi / 2,
+        ]
+    )
     setup_length, setup_control, pullout_length, pullout_control = unpack(parameters)
     setup, setup_steering = integrate(start, setup_length, setup_control, AUDIT_STEPS)
     pullout, pullout_steering = integrate(
