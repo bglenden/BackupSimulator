@@ -598,6 +598,36 @@ input:disabled {
   color: #fffdf7;
 }
 
+.demo-speed-control {
+  padding: 2px;
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #eee8dc;
+}
+
+.demo-speed-control button {
+  min-height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-size: 8px;
+  font-weight: 760;
+}
+
+.demo-speed-control button[aria-pressed="true"] {
+  background: #fffdf8;
+  color: #17646b;
+  box-shadow: 0 1px 4px rgba(35, 45, 37, 0.13);
+}
+
+.demo-speed-control button:disabled {
+  cursor: default;
+}
+
 .details-toggle:hover {
   border-color: #b8ad9c;
   color: var(--ink);
@@ -890,6 +920,61 @@ kbd {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 8px;
   font-weight: 760;
+}
+
+.road-wheel-indicator {
+  min-height: 27px;
+  margin: 0 7px 2px;
+  padding: 3px 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-top: 1px solid rgba(94, 87, 73, 0.14);
+  color: var(--ink-soft);
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.road-wheel-indicator > span:last-child {
+  white-space: nowrap;
+}
+
+.road-wheel-indicator strong {
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 8px;
+  font-weight: 780;
+}
+
+.road-wheel-axle {
+  width: 34px;
+  height: 18px;
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.road-wheel-axle::before {
+  height: 2px;
+  position: absolute;
+  right: 4px;
+  left: 4px;
+  content: "";
+  border-radius: 2px;
+  background: #738078;
+}
+
+.road-wheel-tire {
+  width: 5px;
+  height: 16px;
+  z-index: 1;
+  border: 1px solid #111713;
+  border-radius: 2px;
+  background: #27342d;
+  transform-origin: center;
+  transition: transform 45ms linear;
 }
 
 @keyframes guide-marker-pulse {

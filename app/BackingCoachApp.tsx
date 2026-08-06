@@ -39,6 +39,7 @@ import {
   radiansToDegrees,
   rigSelfIntersects,
   simulateFutureTrajectory,
+  steeringWheelDegToRoadWheelRad,
   transformPolygon,
 } from "./simulator-model";
 import { planRecovery } from "./recovery-planner";
@@ -1233,6 +1234,10 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     position: trailerAxle,
     headingRad: options.state.trailerHeadingRad,
   };
+  const roadWheelAngleRad = steeringWheelDegToRoadWheelRad(
+    options.steeringWheelDeg,
+    options.config.steering,
+  );
 
   const bodies = getRigBodyPolygons(options.state, options.config);
   const truck = options.config.truck;
@@ -1241,14 +1246,21 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   const truckTireLengthM = 0.78;
   for (const axleX of [0, truck.wheelbaseM]) {
     for (const side of [-1, 1]) {
+      const tireCenter = localPointToWorld(
+        {
+          x: axleX,
+          y: side * (truck.bodyWidthM / 2 + truckTireWidthM * 0.24),
+        },
+        truckPose,
+      );
+      const tirePose: Pose = {
+        position: tireCenter,
+        headingRad:
+          truckPose.headingRad +
+          (axleX === truck.wheelbaseM ? roadWheelAngleRad : 0),
+      };
       polygon(
-        localRectangle(
-          truckPose,
-          axleX,
-          side * (truck.bodyWidthM / 2 + truckTireWidthM * 0.24),
-          truckTireLengthM,
-          truckTireWidthM,
-        ),
+        localRectangle(tirePose, 0, 0, truckTireLengthM, truckTireWidthM),
         "#171d19",
         "#080b09",
         1,
@@ -1574,6 +1586,7 @@ export function BackingCoachApp() {
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
   const [guidedDemoActive, setGuidedDemoActive] = useState(false);
+  const [guidedDemoFast, setGuidedDemoFast] = useState(true);
   const [announcement, setAnnouncement] = useState(
     "Backing Coach is ready.",
   );
@@ -3273,10 +3286,16 @@ export function BackingCoachApp() {
       }
       guidedDemoHeldDriveCodeRef.current = nextCode;
       if (nextCode) {
+        if (guidedDemoFast) {
+          // Exercise the same double-tap gesture that enables fast motion for
+          // a human driver, then leave the second press held.
+          dispatchGuidedDemoKey(document.body, "keydown", nextCode);
+          dispatchGuidedDemoKey(document.body, "keyup", nextCode);
+        }
         dispatchGuidedDemoKey(document.body, "keydown", nextCode);
       }
     },
-    [dispatchGuidedDemoKey],
+    [dispatchGuidedDemoKey, guidedDemoFast],
   );
 
   const stopGuidedDemo = useCallback(
@@ -3303,9 +3322,9 @@ export function BackingCoachApp() {
     guidedDemoActiveRef.current = true;
     setGuidedDemoActive(true);
     setAnnouncement(
-      "Guided demo started. It is following the live wheel marker and motion cues.",
+      `Guided demo started at ${guidedDemoFast ? "fast" : "creep"} speed. It is following the live wheel marker and motion cues.`,
     );
-  }, [restartAttempt, stopGuidedDemo]);
+  }, [guidedDemoFast, restartAttempt, stopGuidedDemo]);
 
   useEffect(() => {
     guidedDemoActiveRef.current = guidedDemoActive;
@@ -3563,7 +3582,9 @@ export function BackingCoachApp() {
               ) : null}
               {assisted ? <span className="assisted-badge">Assisted</span> : null}
               {guidedDemoActive ? (
-                <span className="demo-badge">Live demo</span>
+                <span className="demo-badge">
+                  Live demo · {guidedDemoFast ? "fast" : "creep"}
+                </span>
               ) : null}
             </div>
           </div>
@@ -3685,6 +3706,41 @@ export function BackingCoachApp() {
                   Guide wheel <strong>{guideTargetLabel}</strong>
                 </p>
               ) : null}
+              <div
+                className="road-wheel-indicator"
+                role="img"
+                aria-label={`Road wheels ${Math.abs(roadWheelDeg).toFixed(1)} degrees ${roadWheelDeg > 0 ? "left" : roadWheelDeg < 0 ? "right" : "straight"}`}
+                data-angle-deg={roadWheelDeg.toFixed(1)}
+                data-direction={
+                  roadWheelDeg > 0
+                    ? "left"
+                    : roadWheelDeg < 0
+                      ? "right"
+                      : "straight"
+                }
+              >
+                <span className="road-wheel-axle" aria-hidden="true">
+                  <i
+                    className="road-wheel-tire"
+                    style={{ transform: `rotate(${-roadWheelDeg}deg)` }}
+                  />
+                  <i
+                    className="road-wheel-tire"
+                    style={{ transform: `rotate(${-roadWheelDeg}deg)` }}
+                  />
+                </span>
+                <span>
+                  Road wheels{" "}
+                  <strong>
+                    {Math.abs(roadWheelDeg).toFixed(1)}°{" "}
+                    {roadWheelDeg > 0
+                      ? "left"
+                      : roadWheelDeg < 0
+                        ? "right"
+                        : "straight"}
+                  </strong>
+                </span>
+              </div>
             </section>
             <div className="canvas-legend" aria-hidden="true">
               <span><i className="legend-line ghost" /> Coach rear</span>
@@ -3747,6 +3803,30 @@ export function BackingCoachApp() {
               fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
             </p>
             <div className="simulator-footer-actions">
+              <div
+                className="demo-speed-control"
+                role="group"
+                aria-label="Guided demo speed"
+              >
+                <button
+                  type="button"
+                  aria-label="Creep demo speed"
+                  aria-pressed={!guidedDemoFast}
+                  disabled={guidedDemoActive}
+                  onClick={() => setGuidedDemoFast(false)}
+                >
+                  Creep
+                </button>
+                <button
+                  type="button"
+                  aria-label="Fast demo speed"
+                  aria-pressed={guidedDemoFast}
+                  disabled={guidedDemoActive}
+                  onClick={() => setGuidedDemoFast(true)}
+                >
+                  Fast
+                </button>
+              </div>
               <button
                 className={`demo-toggle${guidedDemoActive ? " active" : ""}`}
                 type="button"

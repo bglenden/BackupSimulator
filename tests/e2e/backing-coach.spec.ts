@@ -85,7 +85,11 @@ test("the simulator fits with supporting controls collapsed by default", async (
   await expect(
     page.getByRole("button", { name: "Show details" }),
   ).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByRole("img")).toHaveAttribute(
+  await expect(
+    page.getByRole("img", {
+      name: /Top-down .* campsite/,
+    }),
+  ).toHaveAttribute(
     "aria-label",
     /coach and prediction paths continuously track the trailer rear center/i,
   );
@@ -285,6 +289,23 @@ test("guided mode marks the target steering position without the old grip box", 
   await expect(page.locator(".wheel-guide-readout")).toHaveCount(0);
 });
 
+test("the steering panel shows the current road-wheel angle", async ({
+  page,
+}) => {
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const roadWheels = page.getByRole("img", { name: /Road wheels/ });
+
+  await expect(roadWheels).toHaveAttribute("data-direction", "straight");
+  await wheel.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(roadWheels).toHaveAttribute("data-direction", "left");
+  await expect(roadWheels).toContainText("1.4° left");
+  await expect(
+    roadWheels.locator(".road-wheel-tire").first(),
+  ).not.toHaveCSS("transform", "none");
+});
+
 test("stationary steering input does not move the guide target", async ({
   page,
 }) => {
@@ -391,14 +412,27 @@ test("watch guided demo completes through the same keyboard input path", async (
     });
   });
 
+  const fastDemoSpeed = page.getByRole("button", {
+    name: "Fast demo speed",
+  });
+  const creepDemoSpeed = page.getByRole("button", {
+    name: "Creep demo speed",
+  });
+  await expect(fastDemoSpeed).toHaveAttribute("aria-pressed", "true");
+  await creepDemoSpeed.click();
+  await expect(creepDemoSpeed).toHaveAttribute("aria-pressed", "true");
+  await fastDemoSpeed.click();
   await page
     .getByRole("button", { name: "Watch guided demo" })
     .click();
+  await expect(fastDemoSpeed).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-guided-demo-active",
     "true",
   );
-  await expect(page.getByText("Live demo", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Live demo · fast", { exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("slider", { name: "Steering wheel" }),
   ).toHaveAttribute("aria-disabled", "true");
@@ -455,7 +489,7 @@ test("watch guided demo completes through the same keyboard input path", async (
           }
         ).__guidedDemoSawFast,
     ),
-  ).toBe(false);
+  ).toBe(true);
 });
 
 test("the maximum guided steering rate is configurable", async ({ page }) => {
