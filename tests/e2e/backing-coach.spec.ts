@@ -166,6 +166,30 @@ test("driving instructions and attempt actions use the compact control surfaces"
 test("the GX 550 is the default rig and the F-150 remains selectable", async ({
   page,
 }) => {
+  const canvas = page.getByRole("img", { name: /Top-down/ });
+  const countCanvasColour = async (rgb: readonly [number, number, number]) =>
+    canvas.evaluate((element, requestedRgb) => {
+      const context = (element as HTMLCanvasElement).getContext("2d");
+      if (!context) return 0;
+      const pixels = context.getImageData(
+        0,
+        0,
+        context.canvas.width,
+        context.canvas.height,
+      ).data;
+      let matches = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (
+          pixels[index] === requestedRgb[0] &&
+          pixels[index + 1] === requestedRgb[1] &&
+          pixels[index + 2] === requestedRgb[2]
+        ) {
+          matches += 1;
+        }
+      }
+      return matches;
+    }, rgb);
+
   await page.getByRole("button", { name: "Rig setup" }).click();
   const gxPreset = page.getByRole("button", {
     name: /2026 Lexus GX 550.*2021 Expedition 2\.0/,
@@ -175,12 +199,20 @@ test("the GX 550 is the default rig and the F-150 remains selectable", async ({
   });
 
   await expect(gxPreset).toHaveClass(/selected/);
+  await expect(
+    canvas,
+  ).toHaveAttribute("data-vehicle-style", "suv");
+  expect(await countCanvasColour([140, 143, 139])).toBeGreaterThan(10);
   await expect(page.getByLabel("Truck wheelbase")).toHaveValue("112.2");
   await f150Preset.click();
   await expect(f150Preset).toHaveClass(/selected/);
   await expect(page.getByLabel("Truck wheelbase")).toHaveValue("145");
   await page.getByRole("button", { name: "Apply rig" }).click();
   await expect(page.locator(".rig-chip")).toContainText("2017 F-150");
+  await expect(
+    canvas,
+  ).toHaveAttribute("data-vehicle-style", "pickup");
+  expect(await countCanvasColour([45, 82, 108])).toBeGreaterThan(10);
   await page.reload();
   await page.getByRole("button", { name: "Rig setup" }).click();
   await expect(f150Preset).toHaveClass(/selected/);

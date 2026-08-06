@@ -874,6 +874,7 @@ interface DrawOptions {
   state: RigState;
   scenario: Scenario;
   config: RigConfig;
+  vehicleStyle: "pickup" | "suv";
   steeringWheelDeg: number;
   direction: -1 | 0 | 1;
   lastDirection: -1 | 1;
@@ -1415,57 +1416,296 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
     );
   }
 
-  polygon(bodies.truck, "#34483d", "#17261f", 2.2);
   const truckFrontM = truck.rearAxleToFrontBumperM;
   const truckRearM = truck.rearAxleToRearBumperM;
-  polygon(
-    localRectangle(
-      truckPose,
-      -0.08,
-      0,
-      Math.max(0.4, truckRearM + 0.88),
-      truck.bodyWidthM - 0.2,
-    ),
-    "#2c3c34",
-    "rgba(224,234,222,.3)",
-    1,
-  );
-  polygon(
-    localRectangle(
-      truckPose,
-      1.95,
-      0,
-      2.02,
-      truck.bodyWidthM - 0.22,
-    ),
-    "#496052",
-    "rgba(226,238,224,.38)",
-    1,
-  );
-  polygon(
-    localRectangle(
-      truckPose,
-      2.08,
-      0,
-      1.18,
-      truck.bodyWidthM - 0.48,
-    ),
-    "#243630",
-    "#15221d",
-    1,
-  );
-  polygon(
-    localRectangle(
-      truckPose,
-      (3.18 + truckFrontM - 0.18) / 2,
-      0,
-      Math.max(0.3, truckFrontM - 3.36),
-      truck.bodyWidthM - 0.28,
-    ),
-    "#2d4338",
-    "rgba(225,235,224,.28)",
-    1,
-  );
+  if (options.vehicleStyle === "suv") {
+    const incognito = "#8c8f8b";
+    const incognitoHighlight = "#a5a7a2";
+    const incognitoShadow = "#6e726f";
+    const darkTrim = "#303735";
+    const roofGlass = "#29383a";
+    polygon(bodies.truck, incognito, "#303633", 2.2);
+
+    // A continuous roof and cargo cabin distinguishes the GX from the
+    // separate cab-and-bed pickup silhouette.
+    polygon(
+      transformPolygon(
+        [
+          { x: 2.58, y: truck.bodyWidthM / 2 - 0.2 },
+          { x: -0.62, y: truck.bodyWidthM / 2 - 0.16 },
+          { x: -0.78, y: truck.bodyWidthM / 2 - 0.34 },
+          { x: -0.78, y: -truck.bodyWidthM / 2 + 0.34 },
+          { x: -0.62, y: -truck.bodyWidthM / 2 + 0.16 },
+          { x: 2.58, y: -truck.bodyWidthM / 2 + 0.2 },
+        ],
+        truckPose,
+      ),
+      incognitoHighlight,
+      "rgba(238,239,232,.42)",
+      1,
+    );
+    polygon(
+      localRectangle(
+        truckPose,
+        -0.87,
+        0,
+        0.38,
+        truck.bodyWidthM - 0.16,
+      ),
+      incognitoShadow,
+      darkTrim,
+      1,
+    );
+    polyline(
+      [
+        localPointToWorld(
+          { x: -0.94, y: truck.bodyWidthM / 2 - 0.14 },
+          truckPose,
+        ),
+        localPointToWorld(
+          { x: -0.94, y: -truck.bodyWidthM / 2 + 0.14 },
+          truckPose,
+        ),
+      ],
+      "#a64232",
+      2.4,
+    );
+
+    const roofWidth = truck.bodyWidthM - 0.46;
+    for (const [centerX, length] of [
+      [-0.14, 0.72],
+      [0.65, 0.72],
+      [1.46, 0.74],
+    ] as const) {
+      polygon(
+        localRectangle(
+          truckPose,
+          centerX,
+          0,
+          length,
+          roofWidth,
+        ),
+        roofGlass,
+        "#1d2829",
+        0.9,
+      );
+    }
+    polygon(
+      transformPolygon(
+        [
+          { x: 2.44, y: roofWidth / 2 - 0.04 },
+          { x: 1.86, y: roofWidth / 2 },
+          { x: 1.86, y: -roofWidth / 2 },
+          { x: 2.44, y: -roofWidth / 2 + 0.04 },
+        ],
+        truckPose,
+      ),
+      "#334548",
+      "#1d2829",
+      1,
+    );
+    polygon(
+      localRectangle(
+        truckPose,
+        (2.56 + truckFrontM - 0.12) / 2,
+        0,
+        Math.max(0.35, truckFrontM - 2.68),
+        truck.bodyWidthM - 0.22,
+      ),
+      incognito,
+      "rgba(234,236,229,.42)",
+      1,
+    );
+    for (const side of [-1, 1]) {
+      polyline(
+        [
+          localPointToWorld(
+            { x: -0.48, y: side * (truck.bodyWidthM / 2 - 0.24) },
+            truckPose,
+          ),
+          localPointToWorld(
+            { x: 2.22, y: side * (truck.bodyWidthM / 2 - 0.24) },
+            truckPose,
+          ),
+        ],
+        darkTrim,
+        1.7,
+      );
+      polygon(
+        localRectangle(
+          truckPose,
+          2.25,
+          side * (truck.bodyWidthM / 2 + 0.1),
+          0.25,
+          0.18,
+        ),
+        darkTrim,
+        "#151a19",
+        0.8,
+      );
+    }
+    polyline(
+      [
+        localPointToWorld(
+          { x: truckFrontM - 0.17, y: truck.bodyWidthM * 0.26 },
+          truckPose,
+        ),
+        localPointToWorld(
+          { x: truckFrontM - 0.17, y: -truck.bodyWidthM * 0.26 },
+          truckPose,
+        ),
+      ],
+      darkTrim,
+      2.4,
+    );
+  } else {
+    const blueJeans = "#2d526c";
+    const blueJeansHighlight = "#456d86";
+    const blueJeansShadow = "#1e3c52";
+    const pickupGlass = "#21363f";
+    const pickupTrim = "#102633";
+    const pickupBedLengthM = inchesToMetres(78.9);
+    const pickupTailgateInsetM = inchesToMetres(4.7);
+    const pickupBedRearX = -truckRearM + pickupTailgateInsetM;
+    const pickupBedFrontX = pickupBedRearX + pickupBedLengthM;
+    const pickupBedCenterX = (pickupBedRearX + pickupBedFrontX) / 2;
+    const pickupCabFrontX = 3.3;
+    const pickupCabCenterX =
+      (pickupBedFrontX + pickupCabFrontX) / 2;
+    polygon(bodies.truck, blueJeans, pickupTrim, 2.2);
+
+    // The 145-inch-wheelbase SuperCab places its 6.5-foot bed behind a
+    // visibly longer two-row cab, with a separate hood ahead of it.
+    polygon(
+      localRectangle(
+        truckPose,
+        pickupBedCenterX,
+        0,
+        pickupBedLengthM,
+        truck.bodyWidthM - 0.2,
+      ),
+      blueJeansShadow,
+      "rgba(210,226,235,.34)",
+      1,
+    );
+    polygon(
+      localRectangle(
+        truckPose,
+        pickupBedCenterX,
+        0,
+        Math.max(0.45, pickupBedLengthM - 0.2),
+        truck.bodyWidthM - 0.46,
+      ),
+      "#172f40",
+      pickupTrim,
+      1,
+    );
+    for (const railSide of [-1, 1]) {
+      polyline(
+        [
+          localPointToWorld(
+            {
+              x: pickupBedRearX + 0.05,
+              y: railSide * (truck.bodyWidthM / 2 - 0.13),
+            },
+            truckPose,
+          ),
+          localPointToWorld(
+            {
+              x: pickupBedFrontX - 0.05,
+              y: railSide * (truck.bodyWidthM / 2 - 0.13),
+            },
+            truckPose,
+          ),
+        ],
+        blueJeansHighlight,
+        2,
+      );
+    }
+    polyline(
+      [
+        localPointToWorld(
+          { x: pickupBedRearX, y: truck.bodyWidthM / 2 - 0.12 },
+          truckPose,
+        ),
+        localPointToWorld(
+          { x: pickupBedRearX, y: -truck.bodyWidthM / 2 + 0.12 },
+          truckPose,
+        ),
+      ],
+      "#9f3d38",
+      2,
+    );
+    polygon(
+      localRectangle(
+        truckPose,
+        pickupCabCenterX,
+        0,
+        pickupCabFrontX - pickupBedFrontX,
+        truck.bodyWidthM - 0.22,
+      ),
+      blueJeansHighlight,
+      "rgba(219,232,239,.4)",
+      1,
+    );
+    polygon(
+      transformPolygon(
+        [
+          { x: 3.24, y: truck.bodyWidthM / 2 - 0.29 },
+          { x: 2.82, y: truck.bodyWidthM / 2 - 0.22 },
+          { x: 2.82, y: -truck.bodyWidthM / 2 + 0.22 },
+          { x: 3.24, y: -truck.bodyWidthM / 2 + 0.29 },
+        ],
+        truckPose,
+      ),
+      pickupGlass,
+      "#152933",
+      1,
+    );
+    for (const [centerX, length] of [
+      [1.34, 0.72],
+      [2.16, 0.78],
+    ] as const) {
+      polygon(
+        localRectangle(
+          truckPose,
+          centerX,
+          0,
+          length,
+          truck.bodyWidthM - 0.5,
+        ),
+        pickupGlass,
+        "#152933",
+        0.9,
+      );
+    }
+    polygon(
+      localRectangle(
+        truckPose,
+        (3.28 + truckFrontM - 0.14) / 2,
+        0,
+        Math.max(0.42, truckFrontM - 3.42),
+        truck.bodyWidthM - 0.2,
+      ),
+      blueJeans,
+      "rgba(218,230,238,.38)",
+      1,
+    );
+    polyline(
+      [
+        localPointToWorld(
+          { x: truckFrontM - 0.16, y: truck.bodyWidthM * 0.26 },
+          truckPose,
+        ),
+        localPointToWorld(
+          { x: truckFrontM - 0.16, y: -truck.bodyWidthM * 0.26 },
+          truckPose,
+        ),
+      ],
+      pickupTrim,
+      2.2,
+    );
+  }
   for (const side of [-1, 1]) {
     const lamp = localPointToWorld(
       {
@@ -2546,6 +2786,7 @@ export function BackingCoachApp() {
       state: displayedState,
       scenario,
       config: rigConfig,
+      vehicleStyle: rigSelection === "gx550" ? "suv" : "pickup",
       steeringWheelDeg: displayedWheel,
       direction,
       lastDirection,
@@ -2580,6 +2821,7 @@ export function BackingCoachApp() {
     replaying,
     replannedGhost,
     rigConfig,
+    rigSelection,
     scenario,
     visualTick,
   ]);
@@ -3711,6 +3953,7 @@ export function BackingCoachApp() {
             <canvas
               ref={canvasRef}
               className="world-canvas"
+              data-vehicle-style={rigSelection === "gx550" ? "suv" : "pickup"}
               role="img"
               aria-label={`Top-down ${SIDE_LABELS[side].toLowerCase()} campsite. Road is vertical and initial backing travels down the screen. Coach and prediction paths continuously track the trailer rear center. Hitch angle ${hitchAngleDeg.toFixed(0)} degrees, ${risk.toLowerCase()} risk.`}
             />
