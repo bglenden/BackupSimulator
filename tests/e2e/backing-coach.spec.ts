@@ -546,7 +546,9 @@ test("the live coaching cues complete the canonical back-in without contact", as
     "data-ready",
     "true",
   );
-  await page.getByRole("button", { name: "Challenge" }).click();
+  await expect(
+    page.getByRole("button", { name: "Learn" }),
+  ).toHaveAttribute("aria-pressed", "true");
   const browserNow = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(new Date(browserNow + 1_000));
 

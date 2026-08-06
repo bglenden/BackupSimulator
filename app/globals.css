@@ -71,6 +71,10 @@ input:disabled {
   padding: 0 18px 18px;
 }
 
+.app-shell[data-ready="false"] {
+  visibility: hidden;
+}
+
 .topbar {
   width: min(1600px, 100%);
   min-height: 74px;

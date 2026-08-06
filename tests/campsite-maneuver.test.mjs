@@ -27,8 +27,10 @@ const maneuverUrl = await transpiledDataUrl("../app/campsite-maneuver.ts", [
     `from ${JSON.stringify(modelUrl)}`,
   ],
 ]);
+const viewUrl = await transpiledDataUrl("../app/simulator-view.ts");
 const model = await import(modelUrl);
 const { planCampsiteManeuver } = await import(maneuverUrl);
+const { projectPointForView } = await import(viewUrl);
 
 const {
   DEFAULT_RIG_CONFIG,
@@ -61,6 +63,7 @@ function requestFor(side) {
     obstacles: [],
     config: DEFAULT_RIG_CONFIG,
     maxSteeringWheelTurnsPerSecond: 0.25,
+    minimumVisibleScoopM: 0.5,
   };
 }
 
@@ -196,12 +199,53 @@ test("passenger scoop first moves campsite-side, then swings away, and mirrors d
   }
 });
 
+test("the rendered passenger scoop visibly moves toward the campsite before swinging away", () => {
+  const result = planCampsiteManeuver(requestFor("passenger"));
+  assert.equal(
+    result.ok,
+    true,
+    result.ok ? undefined : `${result.reason}: ${result.message}`,
+  );
+  if (!result.ok) return;
+
+  const setup = result.maneuver.samples.filter(
+    (sample) => sample.phase === "setup" && sample.gear === "forward",
+  );
+  const roadScreenX = projectPointForView(
+    requestFor("passenger").startState.truckRearAxle,
+    "backing",
+  ).x;
+  const campsiteScreenX = projectPointForView(
+    requestFor("passenger").targetTrailerPose.position,
+    "backing",
+  ).x;
+  const campsiteDirection = Math.sign(campsiteScreenX - roadScreenX);
+  const firstAwayIndex = setup.findIndex(
+    (sample) => sample.steeringWheelDeg > 20,
+  );
+  assert.ok(firstAwayIndex > 0, "the setup must eventually swing away");
+
+  const visibleTowardExcursionM = Math.max(
+    ...setup.slice(0, firstAwayIndex).map(
+      (sample) =>
+        (projectPointForView(sample.state.truckRearAxle, "backing").x -
+          roadScreenX) *
+        campsiteDirection,
+    ),
+  );
+  assert.ok(
+    visibleTowardExcursionM >= 0.5,
+    `the initial campsite-side scoop is only ${visibleTowardExcursionM.toFixed(2)} m and is visually lost behind the away arc`,
+  );
+});
+
 test("one certified maneuver clears both sides of every campsite difficulty", () => {
   for (const difficulty of ["learn", "practice", "challenge"]) {
     for (const side of ["driver", "passenger"]) {
       const request = {
         ...requestFor(side),
         obstacles: obstaclesFor(difficulty, side),
+        minimumVisibleScoopM: difficulty === "learn" ? 0.5 : 0.1,
       };
       const result = planCampsiteManeuver(request);
       assert.equal(

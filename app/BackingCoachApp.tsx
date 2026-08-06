@@ -527,6 +527,8 @@ function makeGhostPath(
       obstacles: scenario.obstacles,
       config,
       maxSteeringWheelTurnsPerSecond,
+      minimumVisibleScoopM:
+        scenario.difficulty === "learn" ? 0.5 : 0.1,
     });
     if (planned.ok) {
       const { maneuver } = planned;

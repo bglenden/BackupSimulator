@@ -62,6 +62,11 @@ export interface CampsiteManeuverRequest {
   readonly obstacles: readonly Obstacle[];
   readonly config?: RigConfig;
   readonly maxSteeringWheelTurnsPerSecond: number;
+  /**
+   * Minimum tow-vehicle excursion toward the campsite before the away swing.
+   * Wider training roads can make the scoop more visually explicit.
+   */
+  readonly minimumVisibleScoopM?: number;
   readonly executionEnvelope?: HumanExecutionEnvelope;
 }
 
@@ -442,6 +447,7 @@ function setupIsCorrectlyHanded(
   samples: readonly ManeuverSample[],
   startState: RigState,
   campsiteSideSign: 1 | -1,
+  minimumVisibleScoopM: number,
 ): boolean {
   const siteNormal = {
     x: leftNormal(startState.truckHeadingRad).x * campsiteSideSign,
@@ -450,15 +456,21 @@ function setupIsCorrectlyHanded(
   const forward = samples.filter(
     (sample) => sample.phase === "setup" && sample.gear === "forward",
   );
+  const firstAwayIndex = forward.findIndex(
+    (sample) =>
+      sample.steeringWheelDeg * -campsiteSideSign > 20,
+  );
+  if (firstAwayIndex <= 0) return false;
   const lateral = forward.map((sample) =>
     dot(subtract(sample.state.truckRearAxle, startState.truckRearAxle), siteNormal),
   );
-  const firstExcursion = lateral.find((value) => Math.abs(value) >= 0.15);
+  const maximumSitewardBeforeAway = Math.max(
+    ...lateral.slice(0, firstAwayIndex),
+  );
   const maximumSiteward = Math.max(...lateral);
   const finalLateral = lateral.at(-1) ?? 0;
   return (
-    firstExcursion !== undefined &&
-    firstExcursion > 0 &&
+    maximumSitewardBeforeAway >= minimumVisibleScoopM &&
     finalLateral <= maximumSiteward - 0.4
   );
 }
@@ -522,7 +534,14 @@ function simulateCandidate(
     config,
   );
   const reversalSampleIndex = samples.length - 1;
-  if (!setupIsCorrectlyHanded(samples, request.startState, campsiteSideSign)) {
+  if (
+    !setupIsCorrectlyHanded(
+      samples,
+      request.startState,
+      campsiteSideSign,
+      request.minimumVisibleScoopM ?? 0.15,
+    )
+  ) {
     return null;
   }
 
@@ -775,15 +794,27 @@ function clampParameter(
 function optimizeCandidate(
   request: CampsiteManeuverRequest,
 ): Candidate | null {
-  let parameters: SetupParameters = {
-    straightDistanceM: 10.92,
-    towardFraction: 0.2,
-    towardDistanceM: 3,
-    awayFraction: 0.5,
-    awayDistanceM: 7,
-    straightenFraction: 0.8,
-    straightenDistanceM: 3.5,
-  };
+  const visiblyWideScoop =
+    (request.minimumVisibleScoopM ?? 0.15) >= 0.5;
+  let parameters: SetupParameters = visiblyWideScoop
+    ? {
+        straightDistanceM: 10.92,
+        towardFraction: 0.35,
+        towardDistanceM: 4.5,
+        awayFraction: 0.6,
+        awayDistanceM: 7.5,
+        straightenFraction: 0.8,
+        straightenDistanceM: 3.5,
+      }
+    : {
+        straightDistanceM: 10.92,
+        towardFraction: 0.2,
+        towardDistanceM: 3,
+        awayFraction: 0.5,
+        awayDistanceM: 7,
+        straightenFraction: 0.8,
+        straightenDistanceM: 3.5,
+      };
   let best = simulateCandidate(request, parameters);
   let steps: Record<keyof SetupParameters, number> = {
     straightDistanceM: 2,

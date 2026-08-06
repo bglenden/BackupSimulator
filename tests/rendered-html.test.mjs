@@ -43,6 +43,7 @@ test("server-renders the Backing Coach shell", async () => {
   assert.match(html, /Guided/);
   assert.match(html, /Unassisted/);
   assert.match(html, /aria-label="Top-down driver side campsite\./);
+  assert.match(html, /data-ready="false"/);
   assert.match(
     html,
     /property="og:image" content="http:\/\/localhost(?::3000)?\/og\.png"/,
@@ -54,6 +55,17 @@ test("server-renders the Backing Coach shell", async () => {
   assert.doesNotMatch(html, /codex-preview/i);
   assert.doesNotMatch(html, /react-loading-skeleton/i);
   assert.doesNotMatch(html, /Your site is taking shape/i);
+});
+
+test("hides side-dependent simulator content until saved settings load", async () => {
+  const css = await readFile(
+    new URL("../app/globals.css", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    css,
+    /\.app-shell\[data-ready="false"\][^{]*\{[^}]*visibility:\s*hidden/s,
+  );
 });
 
 test("removes the disposable starter preview", async () => {
