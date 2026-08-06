@@ -476,11 +476,6 @@ input:disabled {
   border-color: var(--teal);
 }
 
-.legend-line.setup-truck {
-  border-color: #435e7b;
-  border-top-style: dotted;
-}
-
 .legend-line.prediction {
   border-color: var(--orange);
   border-top-style: dotted;

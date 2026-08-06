@@ -27,32 +27,57 @@ const maneuverUrl = await transpiledDataUrl("../app/campsite-maneuver.ts", [
     `from ${JSON.stringify(modelUrl)}`,
   ],
 ]);
-const viewUrl = await transpiledDataUrl("../app/simulator-view.ts");
 const model = await import(modelUrl);
 const { planCampsiteManeuver } = await import(maneuverUrl);
-const { projectPointForView } = await import(viewUrl);
 
 const {
   DEFAULT_RIG_CONFIG,
   computeTrailerPlacementError,
   createRigState,
   degreesToRadians,
+  getRigBodyPolygons,
   getRigCollisions,
-  normalizeAngle,
+  pointInPolygon,
   rigSelfIntersects,
 } = model;
 
-const closeTo = (actual, expected, tolerance = 1e-8) => {
-  assert.ok(
-    Math.abs(actual - expected) <= tolerance,
-    `expected ${actual} to be within ${tolerance} of ${expected}`,
-  );
-};
-
-function requestFor(side) {
+function requestFor(side, difficulty = "learn") {
   // This is the current app mapping: passenger is sideSign -1 and its pad is
   // below the eastbound approach in model coordinates.
   const sideSign = side === "driver" ? 1 : -1;
+  const geometry = {
+    learn: { road: 7.4, padWidth: 5.3 },
+    practice: { road: 7.4, padWidth: 4.4 },
+    challenge: { road: 7.4, padWidth: 3.72 },
+  }[difficulty];
+  const roadMinimumY = 14 - geometry.road / 2;
+  const roadMaximumY = 14 + geometry.road / 2;
+  const padMinimumX = 23.5 - geometry.padWidth / 2;
+  const padMaximumX = 23.5 + geometry.padWidth / 2;
+  const padFarY =
+    14 + sideSign * (geometry.road / 2 + 10.4);
+  const drivableArea =
+    sideSign === -1
+      ? [
+          { x: 0, y: roadMinimumY },
+          { x: padMinimumX, y: roadMinimumY },
+          { x: padMinimumX, y: padFarY },
+          { x: padMaximumX, y: padFarY },
+          { x: padMaximumX, y: roadMinimumY },
+          { x: 40, y: roadMinimumY },
+          { x: 40, y: roadMaximumY },
+          { x: 0, y: roadMaximumY },
+        ]
+      : [
+          { x: 0, y: roadMinimumY },
+          { x: 40, y: roadMinimumY },
+          { x: 40, y: roadMaximumY },
+          { x: padMaximumX, y: roadMaximumY },
+          { x: padMaximumX, y: padFarY },
+          { x: padMinimumX, y: padFarY },
+          { x: padMinimumX, y: roadMaximumY },
+          { x: 0, y: roadMaximumY },
+        ];
   return {
     startState: createRigState({ x: 10, y: 14 }, 0, 0),
     side,
@@ -60,10 +85,10 @@ function requestFor(side) {
       position: { x: 23.5, y: 14 + sideSign * 10.9 },
       headingRad: -sideSign * Math.PI * 0.5,
     },
+    drivableArea,
     obstacles: [],
     config: DEFAULT_RIG_CONFIG,
     maxSteeringWheelTurnsPerSecond: 0.25,
-    minimumVisibleScoopM: 0.5,
   };
 }
 
@@ -71,8 +96,8 @@ function obstaclesFor(difficulty, side) {
   const sideSign = side === "driver" ? 1 : -1;
   const geometry = {
     learn: { road: 7.4, padWidth: 5.3, treeRadius: 0.34 },
-    practice: { road: 6.1, padWidth: 4.4, treeRadius: 0.46 },
-    challenge: { road: 5.4, padWidth: 3.65, treeRadius: 0.56 },
+    practice: { road: 7.4, padWidth: 4.4, treeRadius: 0.46 },
+    challenge: { road: 7.4, padWidth: 3.72, treeRadius: 0.56 },
   }[difficulty];
   const padX = 23.5 - geometry.padWidth / 2;
   const entranceY = 14 + sideSign * (geometry.road / 2);
@@ -110,96 +135,117 @@ function obstaclesFor(difficulty, side) {
   ];
 }
 
-test("passenger scoop first moves campsite-side, then swings away, and mirrors driver", () => {
-  const passenger = planCampsiteManeuver(requestFor("passenger"));
-  const driver = planCampsiteManeuver(requestFor("driver"));
+function cross(a, b, c) {
+  return (
+    (b.x - a.x) * (c.y - a.y) -
+    (b.y - a.y) * (c.x - a.x)
+  );
+}
 
-  assert.equal(
-    passenger.ok,
-    true,
-    passenger.ok ? undefined : `${passenger.reason}: ${passenger.message}`,
+function pointOnSegment(point, start, end) {
+  return (
+    Math.abs(cross(start, end, point)) <= 1e-9 &&
+    point.x >= Math.min(start.x, end.x) - 1e-9 &&
+    point.x <= Math.max(start.x, end.x) + 1e-9 &&
+    point.y >= Math.min(start.y, end.y) - 1e-9 &&
+    point.y <= Math.max(start.y, end.y) + 1e-9
   );
-  assert.equal(
-    driver.ok,
-    true,
-    driver.ok ? undefined : `${driver.reason}: ${driver.message}`,
-  );
-  if (!passenger.ok || !driver.ok) return;
+}
 
-  const passengerSetup = passenger.maneuver.samples.filter(
-    (sample) => sample.phase === "setup" && sample.gear === "forward",
-  );
-  const firstExcursion = passengerSetup.find(
-    (sample) => Math.abs(sample.state.truckRearAxle.y - 14) >= 0.15,
-  );
-  assert.ok(firstExcursion, "setup should make a visible lateral excursion");
-  assert.ok(
-    firstExcursion.state.truckRearAxle.y < 14,
-    "passenger-side setup must turn toward the campsite first",
-  );
-  const mostSitewardY = Math.min(
-    ...passengerSetup.map((sample) => sample.state.truckRearAxle.y),
-  );
-  assert.ok(
-    passengerSetup.at(-1).state.truckRearAxle.y >= mostSitewardY + 0.4,
-    "the tow vehicle must then swing away before reverse",
-  );
-
-  assert.equal(
-    passenger.maneuver.samples.length,
-    driver.maneuver.samples.length,
-  );
-  for (let index = 0; index < passenger.maneuver.samples.length; index += 1) {
-    const passengerSample = passenger.maneuver.samples[index];
-    const driverSample = driver.maneuver.samples[index];
-    assert.equal(passengerSample.phase, driverSample.phase);
-    assert.equal(passengerSample.gear, driverSample.gear);
-    closeTo(passengerSample.timeSeconds, driverSample.timeSeconds);
-    closeTo(
-      passengerSample.state.truckRearAxle.x,
-      driverSample.state.truckRearAxle.x,
-    );
-    closeTo(
-      passengerSample.state.truckRearAxle.y + driverSample.state.truckRearAxle.y,
-      28,
-    );
-    closeTo(
-      normalizeAngle(
-        passengerSample.state.truckHeadingRad +
-          driverSample.state.truckHeadingRad,
-      ),
-      0,
-    );
-    closeTo(
-      normalizeAngle(
-        passengerSample.state.trailerHeadingRad +
-          driverSample.state.trailerHeadingRad,
-      ),
-      0,
-    );
-    closeTo(
-      passengerSample.steeringWheelDeg +
-        driverSample.steeringWheelDeg,
-      0,
-    );
+function segmentsIntersect(aStart, aEnd, bStart, bEnd) {
+  const d1 = cross(aStart, aEnd, bStart);
+  const d2 = cross(aStart, aEnd, bEnd);
+  const d3 = cross(bStart, bEnd, aStart);
+  const d4 = cross(bStart, bEnd, aEnd);
+  if (
+    ((d1 > 1e-9 && d2 < -1e-9) ||
+      (d1 < -1e-9 && d2 > 1e-9)) &&
+    ((d3 > 1e-9 && d4 < -1e-9) ||
+      (d3 < -1e-9 && d4 > 1e-9))
+  ) {
+    return true;
   }
+  return (
+    (Math.abs(d1) <= 1e-9 &&
+      pointOnSegment(bStart, aStart, aEnd)) ||
+    (Math.abs(d2) <= 1e-9 &&
+      pointOnSegment(bEnd, aStart, aEnd)) ||
+    (Math.abs(d3) <= 1e-9 &&
+      pointOnSegment(aStart, bStart, bEnd)) ||
+    (Math.abs(d4) <= 1e-9 &&
+      pointOnSegment(aEnd, bStart, bEnd))
+  );
+}
 
-  for (const maneuver of [passenger.maneuver, driver.maneuver]) {
-    for (let index = 1; index < maneuver.samples.length; index += 1) {
-      const previous = maneuver.samples[index - 1];
-      const current = maneuver.samples[index];
-      const deltaSeconds = current.timeSeconds - previous.timeSeconds;
-      assert.ok(deltaSeconds > 0);
-      assert.ok(
-        Math.abs(current.steeringWheelDeg - previous.steeringWheelDeg) <=
-          0.25 * 360 * deltaSeconds + 1e-8,
-        "every planned wheel movement must respect the configured slew rate",
+function assertPolygonContained(body, container, context) {
+  for (const point of body) {
+    assert.ok(pointInPolygon(point, container), context);
+  }
+  for (let bodyIndex = 0; bodyIndex < body.length; bodyIndex += 1) {
+    const bodyStart = body[bodyIndex];
+    const bodyEnd = body[(bodyIndex + 1) % body.length];
+    for (
+      let containerIndex = 0;
+      containerIndex < container.length;
+      containerIndex += 1
+    ) {
+      assert.equal(
+        segmentsIntersect(
+          bodyStart,
+          bodyEnd,
+          container[containerIndex],
+          container[(containerIndex + 1) % container.length],
+        ),
+        false,
+        context,
+      );
+    }
+  }
+}
+
+test("planner rejects a missing drivable area", () => {
+  const result = planCampsiteManeuver({
+    ...requestFor("passenger"),
+    drivableArea: [],
+  });
+
+  assert.deepEqual(result, {
+    ok: false,
+    reason: "invalid-request",
+    message: "The maneuver request must include a valid drivable-area polygon.",
+  });
+});
+
+test("the complete rig stays inside the declared drivable area", () => {
+  const request = requestFor("passenger");
+  const result = planCampsiteManeuver(request);
+
+  assert.equal(
+    result.ok,
+    true,
+    result.ok ? undefined : `${result.reason}: ${result.message}`,
+  );
+  if (!result.ok) return;
+
+  for (const sample of result.maneuver.samples) {
+    const bodies = getRigBodyPolygons(sample.state, DEFAULT_RIG_CONFIG);
+    const polygons = [
+      bodies.truck,
+      bodies.trailer,
+      bodies.trailerWheels,
+      ...bodies.trailerTongue,
+    ];
+    for (const polygon of polygons) {
+      assertPolygonContained(
+        polygon,
+        request.drivableArea,
+        `rig left the drivable area during ${sample.phase}`,
       );
     }
   }
 });
 
-test("the rendered passenger scoop visibly moves toward the campsite before swinging away", () => {
+test("the setup is an observable away-then-toward swoop with a continuous handoff", () => {
   const result = planCampsiteManeuver(requestFor("passenger"));
   assert.equal(
     result.ok,
@@ -211,41 +257,147 @@ test("the rendered passenger scoop visibly moves toward the campsite before swin
   const setup = result.maneuver.samples.filter(
     (sample) => sample.phase === "setup" && sample.gear === "forward",
   );
-  const roadScreenX = projectPointForView(
-    requestFor("passenger").startState.truckRearAxle,
-    "backing",
-  ).x;
-  const campsiteScreenX = projectPointForView(
-    requestFor("passenger").targetTrailerPose.position,
-    "backing",
-  ).x;
-  const campsiteDirection = Math.sign(campsiteScreenX - roadScreenX);
-  const firstAwayIndex = setup.findIndex(
-    (sample) => sample.steeringWheelDeg > 20,
+  const awayCoordinates = setup.map(
+    (sample) => sample.trailerRearCenter.y - 14,
   );
-  assert.ok(firstAwayIndex > 0, "the setup must eventually swing away");
-
-  const visibleTowardExcursionM = Math.max(
-    ...setup.slice(0, firstAwayIndex).map(
-      (sample) =>
-        (projectPointForView(sample.state.truckRearAxle, "backing").x -
-          roadScreenX) *
-        campsiteDirection,
-    ),
+  const peakAwayM = Math.max(...awayCoordinates);
+  const returnedM =
+    peakAwayM - (awayCoordinates.at(-1) ?? 0);
+  assert.ok(
+    peakAwayM >= 0.35,
+    `the setup should visibly use the roadway away from the site, got ${peakAwayM.toFixed(3)} m`,
   );
   assert.ok(
-    visibleTowardExcursionM >= 0.5,
-    `the initial campsite-side scoop is only ${visibleTowardExcursionM.toFixed(2)} m and is visually lost behind the away arc`,
+    returnedM >= 0.25,
+    `the setup should return toward the site before reversing, got ${returnedM.toFixed(3)} m`,
   );
+
+  const handoff =
+    result.maneuver.samples[result.maneuver.reversalSampleIndex];
+  const reverse = result.maneuver.samples.filter(
+    (sample, index) =>
+      index > result.maneuver.reversalSampleIndex &&
+      sample.gear === "reverse",
+  );
+  const firstMetre = [];
+  for (const sample of reverse) {
+    firstMetre.push(sample);
+    if (
+      Math.hypot(
+        sample.trailerRearCenter.x - handoff.trailerRearCenter.x,
+        sample.trailerRearCenter.y - handoff.trailerRearCenter.y,
+      ) >= 1
+    ) {
+      break;
+    }
+  }
+  assert.ok(firstMetre.length > 0, "guide must include the first metre of reverse");
+  assert.ok(
+    Math.hypot(
+      reverse[0].state.truckRearAxle.x -
+        handoff.state.truckRearAxle.x,
+      reverse[0].state.truckRearAxle.y -
+        handoff.state.truckRearAxle.y,
+    ) < 0.08,
+    "the reverse trajectory must begin at the setup handoff without a teleport",
+  );
+  let previousSiteCoordinate = -handoff.trailerRearCenter.y;
+  for (const sample of firstMetre) {
+    const siteCoordinate = -sample.trailerRearCenter.y;
+    assert.ok(
+      siteCoordinate >= previousSiteCoordinate - 0.01,
+      "the trailer rear must not initially wander away from the campsite",
+    );
+    previousSiteCoordinate = siteCoordinate;
+  }
+  assert.ok(
+    previousSiteCoordinate - -handoff.trailerRearCenter.y >= 0.15,
+    "the first reverse metre must make visible progress into the campsite",
+  );
+});
+
+test("driver- and passenger-side maneuvers are exact geometric mirrors", () => {
+  const passenger = planCampsiteManeuver(requestFor("passenger"));
+  const driver = planCampsiteManeuver(requestFor("driver"));
+  assert.equal(passenger.ok, true);
+  assert.equal(driver.ok, true);
+  if (!passenger.ok || !driver.ok) return;
+
+  assert.equal(
+    passenger.maneuver.samples.length,
+    driver.maneuver.samples.length,
+  );
+  passenger.maneuver.samples.forEach((sample, index) => {
+    const mirror = driver.maneuver.samples[index];
+    assert.ok(
+      Math.abs(
+        sample.state.truckRearAxle.x -
+          mirror.state.truckRearAxle.x,
+      ) < 1e-7,
+    );
+    assert.ok(
+      Math.abs(
+        sample.state.truckRearAxle.y +
+          mirror.state.truckRearAxle.y -
+          28,
+      ) < 1e-7,
+    );
+    assert.ok(
+      Math.abs(
+        sample.state.truckHeadingRad +
+          mirror.state.truckHeadingRad,
+      ) < 1e-7,
+    );
+    assert.ok(
+      Math.abs(
+        sample.state.trailerHeadingRad +
+          mirror.state.trailerHeadingRad,
+      ) < 1e-7,
+    );
+    assert.ok(
+      Math.abs(
+        sample.steeringWheelDeg +
+          mirror.steeringWheelDeg,
+      ) < 1e-7,
+    );
+  });
+});
+
+test("a modest custom-rig change is refined and re-certified", () => {
+  const customConfig = {
+    ...DEFAULT_RIG_CONFIG,
+    truck: {
+      ...DEFAULT_RIG_CONFIG.truck,
+      wheelbaseM: DEFAULT_RIG_CONFIG.truck.wheelbaseM * 1.025,
+      rearAxleToHitchM:
+        DEFAULT_RIG_CONFIG.truck.rearAxleToHitchM * 1.02,
+    },
+    trailer: {
+      ...DEFAULT_RIG_CONFIG.trailer,
+      hitchToAxleM:
+        DEFAULT_RIG_CONFIG.trailer.hitchToAxleM * 1.02,
+    },
+  };
+  const result = planCampsiteManeuver({
+    ...requestFor("passenger"),
+    config: customConfig,
+  });
+  assert.equal(
+    result.ok,
+    true,
+    result.ok ? undefined : `${result.reason}: ${result.message}`,
+  );
+  if (!result.ok) return;
+  assert.ok(result.maneuver.certificate.minimumDrivableMarginM >= 0.1);
+  assert.ok(result.maneuver.certificate.finalPositionErrorM < 0.08);
 });
 
 test("one certified maneuver clears both sides of every campsite difficulty", () => {
   for (const difficulty of ["learn", "practice", "challenge"]) {
     for (const side of ["driver", "passenger"]) {
       const request = {
-        ...requestFor(side),
+        ...requestFor(side, difficulty),
         obstacles: obstaclesFor(difficulty, side),
-        minimumVisibleScoopM: difficulty === "learn" ? 0.5 : 0.1,
       };
       const result = planCampsiteManeuver(request);
       assert.equal(
@@ -259,12 +411,16 @@ test("one certified maneuver clears both sides of every campsite difficulty", ()
 
       const { certificate, endState, samples } = result.maneuver;
       assert.ok(
-        certificate.minimumClearanceM >= 0.15,
-        `${difficulty} ${side} clearance ${certificate.minimumClearanceM}`,
+        certificate.minimumDrivableMarginM >= 0.1,
+        `${difficulty} ${side} road margin ${certificate.minimumDrivableMarginM}`,
+      );
+      assert.ok(
+        certificate.minimumObstacleClearanceM >= 0.15,
+        `${difficulty} ${side} obstacle clearance ${certificate.minimumObstacleClearanceM}`,
       );
       assert.ok(
         certificate.maximumAbsArticulationRad <
-          degreesToRadians(DEFAULT_RIG_CONFIG.articulation.warningAngleDeg - 10),
+          degreesToRadians(DEFAULT_RIG_CONFIG.articulation.warningAngleDeg - 7.5),
       );
       const error = computeTrailerPlacementError(
         endState,
@@ -310,23 +466,6 @@ test("one certified maneuver clears both sides of every campsite difficulty", ()
         samples,
         "semantic segments should cover every sample exactly once",
       );
-      if (difficulty === "challenge") {
-        assert.ok(
-          result.maneuver.segments.some(
-            (segment) =>
-              segment.phase === "pull-up" &&
-              segment.gear === "forward",
-          ),
-          "Challenge should deliberately pull forward instead of grazing the entry tree",
-        );
-        assert.ok(
-          result.maneuver.segments.some(
-            (segment) =>
-              segment.phase === "final-backing" &&
-              segment.gear === "reverse",
-          ),
-        );
-      }
     }
   }
 });

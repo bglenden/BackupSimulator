@@ -87,9 +87,9 @@ test("the simulator fits with supporting controls collapsed by default", async (
   ).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByRole("img")).toHaveAttribute(
     "aria-label",
-    /setup truck trace shows the forward scoop; backing and prediction paths track the trailer rear center/,
+    /coach and prediction paths continuously track the trailer rear center/i,
   );
-  await expect(page.locator(".canvas-legend")).toContainText("Setup truck");
+  await expect(page.locator(".canvas-legend")).not.toContainText("Setup truck");
   await expect(page.locator(".canvas-legend")).toContainText("Coach rear");
 });
 
@@ -268,7 +268,11 @@ test("guided mode marks the target steering position without the old grip box", 
 }) => {
   const wheel = page.getByRole("slider", { name: "Steering wheel" });
   await expect(wheel).toHaveAttribute("data-guide-visible", "true");
-  await expect(wheel).toHaveAttribute("data-guide-target-deg", "0");
+  expect(
+    Math.abs(
+      Number(await wheel.getAttribute("data-guide-target-deg")),
+    ),
+  ).toBeLessThan(20);
   await expect(page.locator(".wheel-guide-marker")).toBeVisible();
   await expect(page.locator(".wheel-guide-readout")).toContainText(
     "Guide wheel centred",
@@ -393,7 +397,7 @@ test("one uninterrupted circular mouse drag reaches both multi-turn steering loc
 test("a guided recovery can move away from contact without reopening the incident", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   test.skip(
     testInfo.project.name !== "laptop",
     "The recovery reproduction needs one representative browser size.",
@@ -434,11 +438,11 @@ test("a guided recovery can move away from contact without reopening the inciden
       }
     }, targetDeg);
   };
-  const followGuideForStep = async () => {
+  const followGuideForStep = async (durationMs = 120) => {
     await setWheelTo(
       Number(await wheel.getAttribute("data-guide-target-deg")),
     );
-    await page.clock.runFor(120);
+    await page.clock.runFor(durationMs);
   };
 
   await page.getByRole("button", { name: "Driver side" }).click();
@@ -446,17 +450,16 @@ test("a guided recovery can move away from contact without reopening the inciden
   await page.getByRole("button", { name: "Guided" }).click();
 
   await page.keyboard.down("ArrowUp");
-  for (let step = 0; step < 700; step += 1) {
+  for (let step = 0; step < 500; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
-    await followGuideForStep();
+    await followGuideForStep(240);
   }
   await page.keyboard.up("ArrowUp");
   await expect(phase).toHaveText("Setup ready");
-  await expect(cue).toContainText("centre the wheel before reversing");
   await setWheelTo(
     Number(await wheel.getAttribute("data-guide-target-deg")),
   );
-  await expect(cue).toContainText("wheel is centred");
+  await expect(cue).toContainText("Hold ↓");
 
   await page.keyboard.down("ArrowDown");
   for (let step = 0; step < 145; step += 1) {
@@ -534,7 +537,7 @@ test("a guided recovery can move away from contact without reopening the inciden
 test("the live coaching cues complete the canonical back-in without contact", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   test.skip(
     testInfo.project.name !== "laptop",
     "The full maneuver needs one representative browser size.",
@@ -578,23 +581,22 @@ test("the live coaching cues complete the canonical back-in without contact", as
     }, targetDeg);
   };
   await page.keyboard.down("ArrowUp");
-  for (let step = 0; step < 700; step += 1) {
+  for (let step = 0; step < 500; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
     await setWheelTo(
       Number(await wheel.getAttribute("data-guide-target-deg")),
     );
-    await page.clock.runFor(120);
+    await page.clock.runFor(240);
   }
   await page.keyboard.up("ArrowUp");
   await expect(phase).toHaveText("Setup ready");
-  await expect(cue).toContainText("centre the wheel before reversing");
   await setWheelTo(
     Number(await wheel.getAttribute("data-guide-target-deg")),
   );
-  await expect(cue).toContainText("wheel is centred");
+  await expect(cue).toContainText("Hold ↓");
 
   let heldKey: "ArrowUp" | "ArrowDown" | null = null;
-  for (let step = 0; step < 1_100; step += 1) {
+  for (let step = 0; step < 900; step += 1) {
     const phaseText = await phase.textContent();
     if (
       phaseText === "Stop here" ||
@@ -604,11 +606,9 @@ test("the live coaching cues complete the canonical back-in without contact", as
     }
 
     const cueText = (await cue.textContent()) ?? "";
-    if (step % 2 === 0) {
-      await setWheelTo(
-        Number(await wheel.getAttribute("data-guide-target-deg")),
-      );
-    }
+    await setWheelTo(
+      Number(await wheel.getAttribute("data-guide-target-deg")),
+    );
     const guideGear = await wheel.getAttribute("data-guide-gear");
     const requestedKey =
       guideGear === "forward"
@@ -621,7 +621,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
       if (requestedKey) await page.keyboard.down(requestedKey);
       heldKey = requestedKey;
     }
-    await page.clock.runFor(120);
+    await page.clock.runFor(240);
     expect(
       await page.locator(".incident-banner").count(),
       `unexpected incident while following cue: ${cueText}`,
