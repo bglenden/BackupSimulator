@@ -611,6 +611,7 @@ function makeGhostPath(
       startState: scenario.startState,
       side: scenario.side,
       targetTrailerPose: scenario.targetPose,
+      approachRoadWidthM: scenario.roadWidthM,
       drivableArea: scenario.drivableArea,
       obstacles: scenario.obstacles,
       config,
@@ -1092,7 +1093,35 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.setLineDash([]);
 
   if (!options.scenario.tutorial) {
-    worldRect(options.scenario.pad, "#d9c39a", "#8d7654");
+    worldRect(options.scenario.pad, "#d9c39a");
+    const padEntranceY =
+      options.scenario.sideSign === 1
+        ? options.scenario.pad.y
+        : options.scenario.pad.y + options.scenario.pad.height;
+    const padFarY =
+      options.scenario.sideSign === 1
+        ? options.scenario.pad.y + options.scenario.pad.height
+        : options.scenario.pad.y;
+    const padOutline = [
+      map({ x: options.scenario.pad.x, y: padEntranceY }),
+      map({ x: options.scenario.pad.x, y: padFarY }),
+      map({
+        x: options.scenario.pad.x + options.scenario.pad.width,
+        y: padFarY,
+      }),
+      map({
+        x: options.scenario.pad.x + options.scenario.pad.width,
+        y: padEntranceY,
+      }),
+    ];
+    context.beginPath();
+    context.moveTo(padOutline[0].x, padOutline[0].y);
+    for (const point of padOutline.slice(1)) {
+      context.lineTo(point.x, point.y);
+    }
+    context.strokeStyle = "#8d7654";
+    context.lineWidth = 1.4;
+    context.stroke();
     const padCenterX =
       options.scenario.pad.x + options.scenario.pad.width / 2;
     const padStart = map({
@@ -1917,6 +1946,7 @@ export function BackingCoachApp() {
   const guidedDemoHeldDriveCodeRef = useRef<
     "ArrowUp" | "ArrowDown" | null
   >(null);
+  const guidedDemoDriveFastRef = useRef(false);
   const guidedDemoSteeringBudgetMsRef = useRef(0);
   const guidedDemoGuidanceRef = useRef<{
     targetWheelDeg: number;
@@ -3568,15 +3598,26 @@ export function BackingCoachApp() {
   );
 
   const setGuidedDemoDriveCode = useCallback(
-    (nextCode: "ArrowUp" | "ArrowDown" | null) => {
+    (
+      nextCode: "ArrowUp" | "ArrowDown" | null,
+      useFastMotion = guidedDemoFast,
+    ) => {
       const currentCode = guidedDemoHeldDriveCodeRef.current;
-      if (currentCode === nextCode) return;
+      if (
+        currentCode === nextCode &&
+        guidedDemoDriveFastRef.current ===
+          (nextCode !== null && useFastMotion)
+      ) {
+        return;
+      }
       if (currentCode) {
         dispatchGuidedDemoKey(document.body, "keyup", currentCode);
       }
       guidedDemoHeldDriveCodeRef.current = nextCode;
+      guidedDemoDriveFastRef.current =
+        nextCode !== null && useFastMotion;
       if (nextCode) {
-        if (guidedDemoFast) {
+        if (useFastMotion) {
           // Exercise the same double-tap gesture that enables fast motion for
           // a human driver, then leave the second press held.
           dispatchGuidedDemoKey(document.body, "keydown", nextCode);
@@ -3692,7 +3733,11 @@ export function BackingCoachApp() {
           : guidance.gear === "reverse"
             ? "ArrowDown"
             : null;
-      setGuidedDemoDriveCode(nextDriveCode);
+      const canUseFastMotion =
+        guidedDemoFast &&
+        Math.abs(guidance.targetWheelDeg) <= 24 &&
+        Math.abs(steeringErrorDeg) <= 12;
+      setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
     };
     tick();
     const interval = window.setInterval(tick, 40);
@@ -3756,67 +3801,68 @@ export function BackingCoachApp() {
         fullTrailerInsidePad ? "true" : "false"
       }
     >
-      <header className="topbar">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">
-            BC
+      <header className="app-header">
+        <div className="topbar">
+          <div className="brand-lockup">
+            <div className="brand-mark" aria-hidden="true">
+              BC
+            </div>
+            <div>
+              <p className="brand-name">Backing Coach</p>
+              <p className="brand-subtitle">
+                Practice the geometry before you reach the campsite.
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="brand-name">Backing Coach</p>
-            <p className="brand-subtitle">
-              Practice the geometry before you reach the campsite.
-            </p>
-          </div>
+          <nav className="top-actions" aria-label="Application">
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => {
+                stopGuidedDemo();
+                stopMotion();
+                setTutorialActive(true);
+                setTutorialStep(0);
+                setActivePanel(null);
+              }}
+            >
+              Tutorial
+            </button>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => {
+                stopGuidedDemo();
+                stopMotion();
+                setActivePanel("history");
+              }}
+            >
+              History
+            </button>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => {
+                stopGuidedDemo();
+                openRigPanel();
+              }}
+            >
+              Rig setup
+            </button>
+            <button
+              className="primary-button compact"
+              type="button"
+              onClick={() => {
+                stopGuidedDemo();
+                restartAttempt();
+              }}
+            >
+              New attempt
+            </button>
+          </nav>
         </div>
-        <nav className="top-actions" aria-label="Application">
-          <button
-            className="quiet-button"
-            type="button"
-            onClick={() => {
-              stopGuidedDemo();
-              stopMotion();
-              setTutorialActive(true);
-              setTutorialStep(0);
-              setActivePanel(null);
-            }}
-          >
-            Tutorial
-          </button>
-          <button
-            className="quiet-button"
-            type="button"
-            onClick={() => {
-              stopGuidedDemo();
-              stopMotion();
-              setActivePanel("history");
-            }}
-          >
-            History
-          </button>
-          <button
-            className="quiet-button"
-            type="button"
-            onClick={() => {
-              stopGuidedDemo();
-              openRigPanel();
-            }}
-          >
-            Rig setup
-          </button>
-          <button
-            className="primary-button compact"
-            type="button"
-            onClick={() => {
-              stopGuidedDemo();
-              restartAttempt();
-            }}
-          >
-            New attempt
-          </button>
-        </nav>
-      </header>
 
-      <section className="setup-ribbon" aria-label="Practice setup">
+        <section className="setup-ribbon" aria-label="Practice setup">
         <label className="ribbon-select ribbon-select-mode">
           <span>Mode</span>
           <select
@@ -3913,12 +3959,22 @@ export function BackingCoachApp() {
           <button
             className="details-toggle"
             type="button"
+            aria-label={
+              controlsExpanded ? "Hide details" : "Show details"
+            }
             aria-expanded={controlsExpanded}
             aria-controls="driving-controls"
             onClick={() => setControlsExpanded((value) => !value)}
           >
-            {controlsExpanded ? "Hide details" : "Show details"}
-            <span aria-hidden="true">⌄</span>
+            <span className="wide-copy">
+              {controlsExpanded ? "Hide details" : "Show details"}
+            </span>
+            <span className="compact-copy" aria-hidden="true">
+              Details
+            </span>
+            <span className="details-chevron" aria-hidden="true">
+              ⌄
+            </span>
           </button>
           <button
             className="text-button"
@@ -3932,7 +3988,8 @@ export function BackingCoachApp() {
             </span>
           </button>
         </div>
-      </section>
+        </section>
+      </header>
 
       <section
         className={`workspace ${controlsExpanded ? "controls-expanded" : "controls-collapsed"}`}

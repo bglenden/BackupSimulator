@@ -107,6 +107,7 @@ function requestFor(side, difficulty = "learn") {
       },
       headingRad: -sideSign * Math.PI * 0.5,
     },
+    approachRoadWidthM: geometry.road,
     drivableArea,
     obstacles: [],
     config: DEFAULT_RIG_CONFIG,
@@ -521,11 +522,16 @@ test("the GX 550 and Expedition 2.0 reach the deeper campsite target", () => {
     (sample) => sideSign * (14 - sample.trailerRearCenter.y),
   );
   const peakAwayM = Math.max(...awayCoordinates);
-  assert.ok(peakAwayM >= 0.35);
   assert.ok(
-    peakAwayM - (awayCoordinates.at(-1) ?? 0) >= 0.25,
+    peakAwayM >= 0.5,
+    `the GX setup should be materially more visible than the old 0.420m path, got ${peakAwayM.toFixed(3)}m`,
   );
-
+  const returnTowardSiteM =
+    peakAwayM - (awayCoordinates.at(-1) ?? 0);
+  assert.ok(
+    returnTowardSiteM >= 0.2,
+    `the GX setup should visibly counter-steer before reversing, got ${returnTowardSiteM.toFixed(3)}m`,
+  );
   const error = computeTrailerPlacementError(
     endState,
     request.targetTrailerPose,

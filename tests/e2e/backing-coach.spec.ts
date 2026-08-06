@@ -114,6 +114,50 @@ test("the simulator fits with supporting controls collapsed by default", async (
   await expect(page.locator(".canvas-legend")).toContainText("Coach rear");
 });
 
+test("practice controls remain fully readable in the embedded browser", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 643, height: 890 });
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+    { timeout: 20_000 },
+  );
+
+  const controls = await page.locator(".ribbon-select select").evaluateAll(
+    (selects) =>
+      selects.map((select) => {
+        const element = select as HTMLSelectElement;
+        const style = getComputedStyle(element);
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d");
+        if (context) context.font = style.font;
+        const label =
+          element.selectedOptions[0]?.textContent?.trim() ?? "";
+        return {
+          label,
+          availableWidth: element.clientWidth,
+          labelWidth: context?.measureText(label).width ?? 0,
+          appearance: style.appearance,
+        };
+      }),
+  );
+
+  expect(controls[0]?.label).toBe("Guided");
+  expect(controls[1]?.label).toBe("Learn");
+  expect(["Passenger side", "Driver side"]).toContain(
+    controls[2]?.label,
+  );
+  expect(controls[3]?.label).toBe("Fast");
+  for (const control of controls) {
+    expect(control.appearance).toBe("none");
+    expect(control.availableWidth).toBeGreaterThan(
+      control.labelWidth + 2,
+    );
+  }
+});
+
 test("supporting controls expand within the viewport and collapse again", async ({
   page,
 }) => {

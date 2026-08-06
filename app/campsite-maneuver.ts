@@ -56,6 +56,11 @@ export interface CampsiteManeuverRequest {
   readonly side: CampsiteSide;
   readonly targetTrailerPose: Pose;
   /**
+   * Width of the approach road, used to scale the setup swoop to the lateral
+   * space that is actually available to this rig.
+   */
+  readonly approachRoadWidthM: number;
+  /**
    * A simple world-space polygon containing every surface the complete rig may
    * occupy.  The v1 campsite supplies the union of its road and pad.
    */
@@ -162,8 +167,6 @@ const COARSE_SPATIAL_STEP_M = 0.18;
 const VERIFIED_SPATIAL_STEP_M = 0.04;
 const MINIMUM_DRIVABLE_MARGIN_M = 0.1;
 const MINIMUM_OBSTACLE_CLEARANCE_M = 0.15;
-const MINIMUM_SWOOP_AWAY_M = 0.35;
-const MINIMUM_SWOOP_RETURN_M = 0.25;
 const MAXIMUM_HANDOFF_POSITION_MISMATCH_M = 0.04;
 const MAXIMUM_HANDOFF_HEADING_MISMATCH_RAD = degreesToRadians(1);
 const MAXIMUM_POSITION_ERROR_M = 0.08;
@@ -177,6 +180,43 @@ const CANONICAL_TARGET_DEPTH_M = 10.9;
 const ZERO_STEERING_CONTROL_POINTS = Object.freeze(
   Array<number>(CONTROL_POINT_COUNT).fill(0),
 );
+
+function swoopTargets(
+  request: CampsiteManeuverRequest,
+): { awayM: number; returnM: number } {
+  const config = request.config ?? DEFAULT_RIG_CONFIG;
+  const widestRigSectionM = Math.max(
+    config.truck.bodyWidthM,
+    config.trailer.overallWidthM,
+  );
+  const oneSideRoadMarginM = Math.max(
+    0,
+    (request.approachRoadWidthM - widestRigSectionM) / 2,
+  );
+  const minimumTruckTurningRadiusM =
+    config.truck.wheelbaseM /
+    Math.tan(
+      degreesToRadians(config.steering.maxRoadWheelAngleDeg),
+    );
+  const maneuverableLateralM = Math.max(
+    0,
+    oneSideRoadMarginM - minimumTruckTurningRadiusM / 3,
+  );
+  // Reserve one third of the minimum turning radius for the tow vehicle.
+  // Use half of the remaining lateral room, with one seventh of the raw road
+  // margin as the observable floor. A short-wheelbase vehicle therefore uses
+  // more of the same road without asking a long-wheelbase rig to trace an
+  // infeasible lateral return before the trailer has responded.
+  const awayM = Math.max(
+    oneSideRoadMarginM / 7,
+    maneuverableLateralM / 2,
+  );
+  const returnM = Math.max(
+    0,
+    maneuverableLateralM - oneSideRoadMarginM / 3,
+  );
+  return { awayM, returnM };
+}
 
 /**
  * Canonical default-rig warm start, generated offline by
@@ -245,9 +285,9 @@ const CANONICAL_WARM_STARTS: readonly SmoothControlPlan[] = Object.freeze([
       1.013702049002917,
     ]),
   },
-  // One-sign-change short-wheelbase solution normalized into default-rig
-  // coordinates. Its variation-diminishing spline seeds the intended single
-  // away-then-toward setup instead of the oscillatory canonical basin.
+  // Moderate one-sign-change short-wheelbase solution. It retains the
+  // challenge-safe basin while the following seed serves rigs whose shorter
+  // wheelbase supports the larger turnability-scaled setup.
   {
     setupLengthM: 28.47493495414464,
     setupControlPoints: Object.freeze([
@@ -275,6 +315,38 @@ const CANONICAL_WARM_STARTS: readonly SmoothControlPlan[] = Object.freeze([
       -0.784226123690626,
       0.08806422038491914,
       1.0563888070429939,
+    ]),
+  },
+  // One-sign-change short-wheelbase solution normalized into default-rig
+  // coordinates. Its variation-diminishing spline seeds the intended single
+  // away-then-toward setup instead of the oscillatory canonical basin.
+  {
+    setupLengthM: 28.72190760411394,
+    setupControlPoints: Object.freeze([
+      0,
+      0.43135619258509933,
+      0.18752810148699642,
+      -0.2747735091528432,
+      -0.2000900882002714,
+      -0.000000024758607173209057,
+      -0.0000000009695504548995717,
+      -0.00000003930478692211055,
+      -0.004900624524054765,
+      -1.0563886522017623,
+    ]),
+    pulloutStraightM: 0,
+    pulloutLengthM: 18.501704902349445,
+    pulloutControlPoints: Object.freeze([
+      -0.05071731299281934,
+      -0.49726572767516375,
+      -0.8896439984826168,
+      -0.9290598759784245,
+      -0.6856331340471103,
+      -0.7321197744763516,
+      -0.6886643190112286,
+      -0.7925425090973527,
+      0.044590167714000296,
+      1.056388652124297,
     ]),
   },
 ]);
@@ -717,6 +789,36 @@ function materialSteeringEpisodeCount(
   return episodes;
 }
 
+function measureSetupSwoop(
+  request: CampsiteManeuverRequest,
+  setupStates: readonly RigState[],
+  config: RigConfig,
+): { awayM: number; returnM: number } {
+  const siteNormal = leftNormal(request.startState.truckHeadingRad);
+  const awayNormal = {
+    x: -siteNormal.x * (request.side === "driver" ? 1 : -1),
+    y: -siteNormal.y * (request.side === "driver" ? 1 : -1),
+  };
+  const startRearCenter = getTrailerRearCenterPoint(
+    request.startState,
+    config,
+  );
+  const awayCoordinates = setupStates.map((state) =>
+    dot(
+      subtract(
+        getTrailerRearCenterPoint(state, config),
+        startRearCenter,
+      ),
+      awayNormal,
+    ),
+  );
+  const awayM = Math.max(...awayCoordinates);
+  return {
+    awayM,
+    returnM: awayM - (awayCoordinates.at(-1) ?? 0),
+  };
+}
+
 function makeSample(
   timeSeconds: number,
   phase: ManeuverPhase,
@@ -893,31 +995,18 @@ function evaluatePlan(
     );
   }
 
-  const siteNormal = leftNormal(request.startState.truckHeadingRad);
-  const awayNormal = {
-    x: -siteNormal.x * (request.side === "driver" ? 1 : -1),
-    y: -siteNormal.y * (request.side === "driver" ? 1 : -1),
-  };
-  const startRearCenter = getTrailerRearCenterPoint(
-    request.startState,
+  const setupSwoop = measureSetupSwoop(
+    request,
+    setup.states,
     config,
   );
-  const setupAwayCoordinates = setup.states.map((state) =>
-    dot(
-      subtract(
-        getTrailerRearCenterPoint(state, config),
-        startRearCenter,
-      ),
-      awayNormal,
-    ),
-  );
-  const swoopAwayM = Math.max(...setupAwayCoordinates);
-  const swoopReturnM =
-    swoopAwayM - (setupAwayCoordinates.at(-1) ?? 0);
+  const swoopAwayM = setupSwoop.awayM;
+  const swoopReturnM = setupSwoop.returnM;
   const maximumSteeringFraction = maximumAbsSteeringFraction(plan);
   const setupSteeringEpisodeCount = materialSteeringEpisodeCount(
     setup.steeringWheelDeg,
   );
+  const requiredSwoop = swoopTargets(request);
   const articulationLimitRad =
     degreesToRadians(config.articulation.warningAngleDeg) -
     ARTICULATION_RESERVE_RAD;
@@ -950,8 +1039,8 @@ function evaluatePlan(
       setupSteeringEpisodeCount -
         MAXIMUM_SETUP_STEERING_EPISODES,
     ),
-    Math.max(0, MINIMUM_SWOOP_AWAY_M - swoopAwayM) / 0.1,
-    Math.max(0, MINIMUM_SWOOP_RETURN_M - swoopReturnM) / 0.1,
+    Math.max(0, requiredSwoop.awayM - swoopAwayM) / 0.1,
+    Math.max(0, requiredSwoop.returnM - swoopReturnM) / 0.1,
     collisionCount * 20,
     selfIntersectionCount * 20,
   ];
@@ -986,8 +1075,8 @@ function evaluatePlan(
     maximumSteeringFraction <= MAXIMUM_STEERING_FRACTION &&
     setupSteeringEpisodeCount <=
       MAXIMUM_SETUP_STEERING_EPISODES &&
-    swoopAwayM >= MINIMUM_SWOOP_AWAY_M &&
-    swoopReturnM >= MINIMUM_SWOOP_RETURN_M &&
+    swoopAwayM >= requiredSwoop.awayM &&
+    swoopReturnM >= requiredSwoop.returnM &&
     collisionCount === 0 &&
     selfIntersectionCount === 0;
 
@@ -1450,6 +1539,7 @@ function evaluationViolationRank(
   evaluation: PlanEvaluation,
 ): number[] {
   const config = request.config ?? DEFAULT_RIG_CONFIG;
+  const requiredSwoop = swoopTargets(request);
   const articulationLimitRad =
     degreesToRadians(config.articulation.warningAngleDeg) -
     ARTICULATION_RESERVE_RAD;
@@ -1483,6 +1573,14 @@ function evaluationViolationRank(
       evaluation.maximumAbsSteeringFraction -
         MAXIMUM_STEERING_FRACTION,
     ),
+    Math.max(
+      0,
+      requiredSwoop.awayM - evaluation.swoopAwayM,
+    ) / Math.max(requiredSwoop.awayM, 1e-9),
+    Math.max(
+      0,
+      requiredSwoop.returnM - evaluation.swoopReturnM,
+    ) / Math.max(requiredSwoop.returnM, 1e-9),
     evaluation.handoffPositionMismatchM,
     evaluation.handoffHeadingMismatchRad,
     evaluation.score,
@@ -1793,6 +1891,22 @@ function buildVerifiedManeuver(
         "The high-resolution replay added an extra setup steering swoop.",
     };
   }
+  const requiredSwoop = swoopTargets(request);
+  const verifiedSwoop = measureSetupSwoop(
+    request,
+    setup.states,
+    config,
+  );
+  if (
+    verifiedSwoop.awayM < requiredSwoop.awayM ||
+    verifiedSwoop.returnM < requiredSwoop.returnM
+  ) {
+    return {
+      ok: false,
+      reason: "validation-failed",
+      message: `The high-resolution setup did not complete the road-scaled scoop: away ${verifiedSwoop.awayM.toFixed(3)} / ${requiredSwoop.awayM.toFixed(3)} m, return ${verifiedSwoop.returnM.toFixed(3)} / ${requiredSwoop.returnM.toFixed(3)} m.`,
+    };
+  }
   for (const sample of samples) {
     minimumDrivableMarginM = Math.min(
       minimumDrivableMarginM,
@@ -1924,6 +2038,8 @@ function validateRequest(
   if (
     !isFiniteState(request.startState) ||
     !isFinitePose(request.targetTrailerPose) ||
+    !Number.isFinite(request.approachRoadWidthM) ||
+    request.approachRoadWidthM <= 0 ||
     !Number.isFinite(request.maxSteeringWheelTurnsPerSecond) ||
     request.maxSteeringWheelTurnsPerSecond <= 0
   ) {

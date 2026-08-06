@@ -77,14 +77,26 @@ select:disabled {
   visibility: hidden;
 }
 
-.topbar {
+.app-header {
   width: min(1600px, 100%);
+  margin: 0 auto 12px;
+  overflow: hidden;
+  border: 1px solid rgba(121, 112, 96, 0.18);
+  border-radius: 18px;
+  background: rgba(255, 253, 247, 0.7);
+  box-shadow: 0 7px 26px rgba(53, 57, 50, 0.045);
+  backdrop-filter: blur(12px);
+}
+
+.topbar {
+  width: 100%;
   min-height: 74px;
-  margin: 0 auto;
+  padding: 0 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
+  border-bottom: 1px solid rgba(121, 112, 96, 0.12);
 }
 
 .brand-lockup,
@@ -267,18 +279,13 @@ select:disabled {
 }
 
 .setup-ribbon {
-  width: min(1600px, 100%);
-  min-height: 56px;
-  margin: 0 auto 12px;
-  padding: 9px 10px;
-  overflow-x: auto;
+  width: 100%;
+  min-height: 52px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: hidden;
   flex-wrap: nowrap;
   gap: 9px;
-  border: 1px solid rgba(121, 112, 96, 0.18);
-  border-radius: 16px;
-  background: rgba(255, 253, 247, 0.68);
-  box-shadow: 0 7px 26px rgba(53, 57, 50, 0.045);
-  backdrop-filter: blur(12px);
   scrollbar-width: none;
 }
 
@@ -289,9 +296,10 @@ select:disabled {
 .ribbon-select {
   min-width: 0;
   height: 36px;
-  padding: 4px 7px 4px 8px;
+  padding: 4px 21px 4px 8px;
   display: grid;
   flex: 0 0 auto;
+  position: relative;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 5px;
@@ -299,6 +307,18 @@ select:disabled {
   border-radius: 10px;
   background: #eee8dd;
   color: var(--ink-soft);
+}
+
+.ribbon-select::after {
+  content: "⌄";
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  color: #59645b;
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+  transform: translateY(-56%);
 }
 
 .ribbon-select > span {
@@ -310,9 +330,10 @@ select:disabled {
 }
 
 .ribbon-select select {
+  appearance: none;
   min-width: 0;
   width: 100%;
-  padding: 0 14px 0 0;
+  padding: 0;
   overflow: hidden;
   border: 0;
   background: transparent;
@@ -320,7 +341,6 @@ select:disabled {
   cursor: pointer;
   font-size: 10px;
   font-weight: 760;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -618,14 +638,14 @@ select:disabled {
   color: var(--ink);
 }
 
-.details-toggle span {
+.details-toggle .details-chevron {
   display: inline-block;
   font-size: 13px;
   line-height: 1;
   transition: transform 150ms ease;
 }
 
-.details-toggle[aria-expanded="true"] span {
+.details-toggle[aria-expanded="true"] .details-chevron {
   transform: rotate(180deg);
 }
 
@@ -1549,7 +1569,7 @@ kbd {
 
 @media (max-width: 1120px) {
   .setup-ribbon {
-    min-height: 56px;
+    min-height: 52px;
     gap: 6px;
   }
 
@@ -1566,8 +1586,8 @@ kbd {
   }
 
   .ribbon-select {
-    padding-right: 5px;
-    padding-left: 6px;
+    padding-right: 20px;
+    padding-left: 7px;
     display: block;
   }
 
@@ -1577,22 +1597,23 @@ kbd {
 
   .ribbon-select select {
     height: 100%;
+    font-size: 9px;
   }
 
   .ribbon-select-mode {
-    width: 76px;
-  }
-
-  .ribbon-select-difficulty {
     width: 72px;
   }
 
+  .ribbon-select-difficulty {
+    width: 66px;
+  }
+
   .ribbon-select-side {
-    width: 96px;
+    width: 106px;
   }
 
   .ribbon-select-speed {
-    width: 64px;
+    width: 60px;
   }
 
   .wide-copy {
@@ -1727,7 +1748,7 @@ kbd {
   }
 
   .setup-ribbon {
-    overflow-x: auto;
+    overflow: hidden;
   }
 
   .workspace {
