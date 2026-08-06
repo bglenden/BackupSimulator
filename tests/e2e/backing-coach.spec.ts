@@ -9,6 +9,43 @@ async function expandDrivingDetails(page: Page) {
   ).toBeVisible();
 }
 
+async function installBatchedAnimationFrames(
+  page: Page,
+  frameDurationMs: number,
+) {
+  await page.addInitScript((logicalFrameDurationMs) => {
+    let nextFrameId = 1;
+    let logicalTime = performance.now();
+    let flushScheduled = false;
+    const callbacks = new Map<number, FrameRequestCallback>();
+    const channel = new MessageChannel();
+    const scheduleFlush = () => {
+      if (flushScheduled) return;
+      flushScheduled = true;
+      channel.port2.postMessage(undefined);
+    };
+    const flush = () => {
+      flushScheduled = false;
+      logicalTime += logicalFrameDurationMs;
+      const frameCallbacks = [...callbacks.values()];
+      callbacks.clear();
+      for (const callback of frameCallbacks) callback(logicalTime);
+      if (callbacks.size > 0) scheduleFlush();
+    };
+    channel.port1.onmessage = flush;
+    window.requestAnimationFrame = (callback: FrameRequestCallback) => {
+      const frameId = nextFrameId;
+      nextFrameId += 1;
+      callbacks.set(frameId, callback);
+      scheduleFlush();
+      return frameId;
+    };
+    window.cancelAnimationFrame = (frameId: number) => {
+      callbacks.delete(frameId);
+    };
+  }, frameDurationMs);
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.localStorage.setItem("backing-coach-welcome-v1", "seen");
@@ -521,15 +558,16 @@ test("watch guided demo completes through the same keyboard input path", async (
     testInfo.project.name !== "laptop",
     "The complete demo needs one representative browser size.",
   );
-  await page.clock.install();
+  // Advance at the simulator's maximum accepted frame duration so the
+  // end-to-end UI-path check remains fast without skipping any physics time.
+  await installBatchedAnimationFrames(page, 80);
   await page.reload();
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-ready",
     "true",
     { timeout: 20_000 },
   );
-  const browserNow = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(new Date(browserNow + 1_000));
+  await page.getByLabel("Campsite side").selectOption("passenger");
   await page.evaluate(() => {
     const demoWindow = window as typeof window & {
       __guidedDemoKeyCodes?: string[];
@@ -580,9 +618,14 @@ test("watch guided demo completes through the same keyboard input path", async (
   ).toHaveAttribute("aria-disabled", "true");
 
   const phase = page.locator(".simulator-status .eyebrow");
-  for (let step = 0; step < 1_200; step += 1) {
-    if ((await phase.textContent()) === "Placement ready") break;
-    await page.clock.runFor(240);
+  for (let step = 0; step < 360; step += 1) {
+    if (
+      (await page.locator(".incident-banner").count()) > 0 ||
+      (await phase.textContent()) === "Placement ready"
+    ) {
+      break;
+    }
+    await page.waitForTimeout(250);
   }
 
   await expect(phase).toHaveText("Placement ready");
@@ -693,7 +736,36 @@ test("fast guided demo completes in the embedded viewport without contact", asyn
     testInfo.project.name !== "embedded-browser",
     "The production-sized maneuver needs the embedded browser project.",
   );
+  // The in-app browser may present requestAnimationFrame at roughly 1 Hz
+  // while Codex is controlling a backgrounded tab.
+  await installBatchedAnimationFrames(page, 1_000);
   await page.setViewportSize({ width: 643, height: 890 });
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+    { timeout: 20_000 },
+  );
+  await page.getByLabel("Campsite side").selectOption("passenger");
+  await expect(page.locator(".world-canvas")).toHaveAttribute(
+    "aria-label",
+    /passenger side campsite/i,
+  );
+  await page.evaluate(() => {
+    const demoWindow = window as typeof window & {
+      __guidedDemoSteeringKeyUps?: string[];
+    };
+    demoWindow.__guidedDemoSteeringKeyUps = [];
+    window.addEventListener("keyup", (event) => {
+      if (
+        !event.isTrusted &&
+        (event.code === "ArrowLeft" ||
+          event.code === "ArrowRight")
+      ) {
+        demoWindow.__guidedDemoSteeringKeyUps?.push(event.code);
+      }
+    });
+  });
   await page
     .getByRole("button", { name: "Watch guided demo" })
     .click();
@@ -715,6 +787,18 @@ test("fast guided demo completes in the embedded viewport without contact", asyn
   await expect(appShell).toHaveAttribute(
     "data-trailer-envelope-inside-pad",
     "true",
+  );
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as typeof window & {
+            __guidedDemoSteeringKeyUps?: string[];
+          }
+        ).__guidedDemoSteeringKeyUps ?? [],
+    ),
+  ).toEqual(
+    expect.arrayContaining(["ArrowLeft", "ArrowRight"]),
   );
 });
 

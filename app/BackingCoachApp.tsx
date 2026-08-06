@@ -178,6 +178,8 @@ const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 1.8;
 const DOUBLE_TAP_WINDOW_MS = 380;
+const GUIDED_DEMO_STEERING_DEADBAND_DEG = 1.5;
+const GUIDED_DEMO_DRIVE_DEADBAND_DEG = 2;
 
 const DEFAULT_RIG_FORM: RigForm = {
   name: "My custom rig",
@@ -1951,6 +1953,10 @@ export function BackingCoachApp() {
     "ArrowUp" | "ArrowDown" | null
   >(null);
   const guidedDemoDriveFastRef = useRef(false);
+  const guidedDemoControlStepRef = useRef<() => void>(() => undefined);
+  const guidedDemoReleaseSteeringRef = useRef<() => void>(
+    () => undefined,
+  );
   const guidedDemoGuidanceRef = useRef<{
     targetWheelDeg: number;
     gear: ManeuverGear | undefined;
@@ -2451,18 +2457,51 @@ export function BackingCoachApp() {
       const deltaSeconds = Math.min(0.08, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
+      guidedDemoControlStepRef.current();
+
       if (!blockedRef.current) {
         const steeringKeyDirection =
           steeringKeyDirectionRef.current;
         if (steeringKeyDirection !== 0) {
           const maximumWheelDeg =
             maximumSteeringWheelAngleDeg(rigConfig.steering);
+          const maximumStepDeg =
+            maxSteeringWheelTurnsPerSecond * 360 * deltaSeconds;
+          let steeringStepDeg = maximumStepDeg;
+          if (guidedDemoActiveRef.current) {
+            const targetWheelDeg = clamp(
+              guidedDemoGuidanceRef.current.targetWheelDeg,
+              -maximumWheelDeg,
+              maximumWheelDeg,
+            );
+            const targetErrorDeg =
+              targetWheelDeg - wheelDegRef.current;
+            const targetDirection = Math.sign(targetErrorDeg);
+            if (targetDirection !== steeringKeyDirection) {
+              steeringStepDeg = 0;
+              guidedDemoReleaseSteeringRef.current();
+            } else {
+              const availableTravelDeg = Math.max(
+                0,
+                Math.abs(targetErrorDeg) -
+                  GUIDED_DEMO_STEERING_DEADBAND_DEG,
+              );
+              steeringStepDeg = Math.min(
+                steeringStepDeg,
+                availableTravelDeg,
+              );
+              if (availableTravelDeg <= maximumStepDeg) {
+                // A sparse animation frame can span the instant when a
+                // human releases the key. Dispatch that keyup through the
+                // steering control at the crossing instead of snapping the
+                // wheel to the guide target or overshooting it.
+                guidedDemoReleaseSteeringRef.current();
+              }
+            }
+          }
           const nextWheelDeg = clamp(
             wheelDegRef.current +
-              steeringKeyDirection *
-                maxSteeringWheelTurnsPerSecond *
-                360 *
-                deltaSeconds,
+              steeringKeyDirection * steeringStepDeg,
             -maximumWheelDeg,
             maximumWheelDeg,
           );
@@ -3712,7 +3751,7 @@ export function BackingCoachApp() {
     guidedDemoActiveRef.current = guidedDemoActive;
   }, [guidedDemoActive]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     guidedDemoGuidanceRef.current = {
       targetWheelDeg: guideWheelTargetDeg,
       gear: guideGear,
@@ -3730,63 +3769,80 @@ export function BackingCoachApp() {
     readyToFinish,
   ]);
 
-  useEffect(() => {
-    if (!guidedDemoActive) return;
-    let animationFrame = 0;
-    const tick = () => {
-      const guidance = guidedDemoGuidanceRef.current;
-      if (guidance.incident) {
-        stopGuidedDemo(
-          "Guided demo stopped because the rig reached an incident.",
-        );
-        return;
-      }
-      if (guidance.attemptCompleted) {
-        stopGuidedDemo();
-        return;
-      }
-      if (guidance.placementIsReady || guidance.readyToFinish) {
-        stopGuidedDemo(
-          "Guided demo complete. The live steering and motion cues placed the trailer without bypassing the simulator.",
-        );
-        return;
-      }
+  const runGuidedDemoControlStep = useCallback(() => {
+    if (!guidedDemoActiveRef.current) return;
+    const guidance = guidedDemoGuidanceRef.current;
+    if (guidance.incident) {
+      stopGuidedDemo(
+        "Guided demo stopped because the rig reached an incident.",
+      );
+      return;
+    }
+    if (guidance.attemptCompleted) {
+      stopGuidedDemo();
+      return;
+    }
+    if (guidance.placementIsReady || guidance.readyToFinish) {
+      stopGuidedDemo(
+        "Guided demo complete. The live steering and motion cues placed the trailer without bypassing the simulator.",
+      );
+      return;
+    }
 
-      const steeringErrorDeg =
-        guidance.targetWheelDeg - wheelDegRef.current;
-      const nextSteeringCode =
-        Math.abs(steeringErrorDeg) <= 1.5
-          ? null
-          : steeringErrorDeg > 0
-            ? "ArrowLeft"
-            : "ArrowRight";
-      setGuidedDemoSteeringCode(nextSteeringCode);
+    const steeringErrorDeg =
+      guidance.targetWheelDeg - wheelDegRef.current;
+    const nextSteeringCode =
+      Math.abs(steeringErrorDeg) <=
+      GUIDED_DEMO_STEERING_DEADBAND_DEG
+        ? null
+        : steeringErrorDeg > 0
+          ? "ArrowLeft"
+          : "ArrowRight";
+    setGuidedDemoSteeringCode(nextSteeringCode);
 
-      const nextDriveCode =
-        guidance.gear === "forward"
+    const nextDriveCode =
+      Math.abs(steeringErrorDeg) >
+      GUIDED_DEMO_DRIVE_DEADBAND_DEG
+        ? null
+        : guidance.gear === "forward"
           ? "ArrowUp"
           : guidance.gear === "reverse"
             ? "ArrowDown"
             : null;
-      const canUseFastMotion =
-        guidedDemoFast &&
-        Math.abs(guidance.targetWheelDeg) <= 24 &&
-        Math.abs(steeringErrorDeg) <= 12;
-      setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
-      animationFrame = window.requestAnimationFrame(tick);
+    const canUseFastMotion =
+      guidedDemoFast &&
+      Math.abs(guidance.targetWheelDeg) <= 24 &&
+      Math.abs(steeringErrorDeg) <= 12;
+    setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
+  }, [
+    guidedDemoFast,
+    setGuidedDemoDriveCode,
+    setGuidedDemoSteeringCode,
+    stopGuidedDemo,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!guidedDemoActive) {
+      guidedDemoControlStepRef.current = () => undefined;
+      guidedDemoReleaseSteeringRef.current = () => undefined;
+      return;
+    }
+    guidedDemoControlStepRef.current = runGuidedDemoControlStep;
+    guidedDemoReleaseSteeringRef.current = () => {
+      setGuidedDemoSteeringCode(null);
     };
-    tick();
+    runGuidedDemoControlStep();
     return () => {
-      window.cancelAnimationFrame(animationFrame);
+      guidedDemoControlStepRef.current = () => undefined;
+      guidedDemoReleaseSteeringRef.current = () => undefined;
       setGuidedDemoSteeringCode(null);
       setGuidedDemoDriveCode(null);
     };
   }, [
     guidedDemoActive,
-    guidedDemoFast,
+    runGuidedDemoControlStep,
     setGuidedDemoDriveCode,
     setGuidedDemoSteeringCode,
-    stopGuidedDemo,
   ]);
 
   const bestForCurrent = history
@@ -4099,14 +4155,20 @@ export function BackingCoachApp() {
                   }
                   if (event.key === "ArrowLeft") {
                     event.preventDefault();
-                    if (!event.nativeEvent.isTrusted) {
+                    if (
+                      !event.nativeEvent.isTrusted &&
+                      guidedDemoActiveRef.current
+                    ) {
                       steeringKeyDirectionRef.current = 1;
                     } else {
                       setWheel(wheelDegRef.current + 12);
                     }
                   } else if (event.key === "ArrowRight") {
                     event.preventDefault();
-                    if (!event.nativeEvent.isTrusted) {
+                    if (
+                      !event.nativeEvent.isTrusted &&
+                      guidedDemoActiveRef.current
+                    ) {
                       steeringKeyDirectionRef.current = -1;
                     } else {
                       setWheel(wheelDegRef.current - 12);
@@ -4119,8 +4181,8 @@ export function BackingCoachApp() {
                 onKeyUp={(event) => {
                   if (
                     !event.nativeEvent.isTrusted &&
-                    (event.key === "ArrowLeft" ||
-                      event.key === "ArrowRight")
+                    guidedDemoHeldSteeringCodeRef.current ===
+                      event.key
                   ) {
                     event.preventDefault();
                     steeringKeyDirectionRef.current = 0;
