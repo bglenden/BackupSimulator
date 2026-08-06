@@ -501,6 +501,22 @@ test("the GX 550 and Expedition 2.0 reach the deeper campsite target", () => {
   const setup = samples.filter(
     (sample) => sample.phase === "setup" && sample.gear === "forward",
   );
+  const materialSteeringDirections = setup
+    .map((sample) =>
+      Math.abs(sample.steeringWheelDeg) < 30
+        ? 0
+        : Math.sign(sample.steeringWheelDeg),
+    )
+    .filter((direction) => direction !== 0)
+    .filter(
+      (direction, index, directions) =>
+        index === 0 || direction !== directions[index - 1],
+    );
+  assert.deepEqual(
+    materialSteeringDirections,
+    [-sideSign, sideSign],
+    `the setup should be exactly one away-then-toward scoop, not ${materialSteeringDirections.length} separate steering episodes: ${materialSteeringDirections.join(", ")}`,
+  );
   const awayCoordinates = setup.map(
     (sample) => sideSign * (14 - sample.trailerRearCenter.y),
   );

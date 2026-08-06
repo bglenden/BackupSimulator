@@ -55,13 +55,15 @@ button {
 
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 [role="slider"]:focus-visible {
   outline: 3px solid rgba(45, 127, 136, 0.34);
   outline-offset: 3px;
 }
 
 button:disabled,
-input:disabled {
+input:disabled,
+select:disabled {
   cursor: not-allowed;
   opacity: 0.48;
 }
@@ -158,9 +160,7 @@ input:disabled {
 .secondary-button,
 .quiet-button,
 .text-button,
-.mirror-button,
-.icon-button,
-.segmented-control button {
+.icon-button {
   border: 0;
   border-radius: 10px;
   cursor: pointer;
@@ -271,53 +271,77 @@ input:disabled {
   min-height: 56px;
   margin: 0 auto 12px;
   padding: 9px 10px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
   gap: 9px;
   border: 1px solid rgba(121, 112, 96, 0.18);
   border-radius: 16px;
   background: rgba(255, 253, 247, 0.68);
   box-shadow: 0 7px 26px rgba(53, 57, 50, 0.045);
   backdrop-filter: blur(12px);
+  scrollbar-width: none;
 }
 
-.segmented-control {
-  display: inline-flex;
-  padding: 3px;
-  border: 1px solid #d7d0c3;
-  border-radius: 11px;
-  background: #eee8dd;
+.setup-ribbon::-webkit-scrollbar {
+  display: none;
 }
 
-.segmented-control button {
-  min-height: 30px;
-  padding: 0 12px;
-  background: transparent;
-  color: #6f786f;
-  font-size: 11px;
-  font-weight: 760;
-}
-
-.segmented-control button.active {
-  background: #fffdf7;
-  color: var(--ink);
-  box-shadow: 0 2px 8px rgba(42, 48, 42, 0.11);
-}
-
-.mirror-button {
-  min-height: 36px;
-  padding: 0 13px;
-  display: inline-flex;
+.ribbon-select {
+  min-width: 0;
+  height: 36px;
+  padding: 4px 7px 4px 8px;
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  border: 1px solid var(--line);
-  background: #fffdf7;
-  color: var(--ink);
-  font-size: 11px;
-  font-weight: 720;
+  gap: 5px;
+  border: 1px solid #d7d0c3;
+  border-radius: 10px;
+  background: #eee8dd;
+  color: var(--ink-soft);
 }
 
-.mirror-button span {
-  color: var(--teal);
-  font-size: 16px;
+.ribbon-select > span {
+  color: #7d8179;
+  font-size: 7px;
+  font-weight: 820;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ribbon-select select {
+  min-width: 0;
+  width: 100%;
+  padding: 0 14px 0 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 760;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ribbon-select select:disabled {
+  cursor: default;
+}
+
+.ribbon-select-mode {
+  width: 130px;
+}
+
+.ribbon-select-difficulty {
+  width: 116px;
+}
+
+.ribbon-select-side {
+  width: 160px;
+}
+
+.ribbon-select-speed {
+  width: 106px;
 }
 
 .ribbon-spacer {
@@ -547,6 +571,14 @@ input:disabled {
   gap: 8px;
 }
 
+.ribbon-actions > button {
+  white-space: nowrap;
+}
+
+.compact-copy {
+  display: none;
+}
+
 .details-toggle {
   min-height: 28px;
   padding: 0 9px;
@@ -579,36 +611,6 @@ input:disabled {
   border-color: var(--teal);
   background: var(--teal);
   color: #fffdf7;
-}
-
-.demo-speed-control {
-  padding: 2px;
-  display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #eee8dc;
-}
-
-.demo-speed-control button {
-  min-height: 22px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-  font-size: 8px;
-  font-weight: 760;
-}
-
-.demo-speed-control button[aria-pressed="true"] {
-  background: #fffdf8;
-  color: #17646b;
-  box-shadow: 0 1px 4px rgba(35, 45, 37, 0.13);
-}
-
-.demo-speed-control button:disabled {
-  cursor: default;
 }
 
 .details-toggle:hover {
@@ -1547,20 +1549,70 @@ kbd {
 
 @media (max-width: 1120px) {
   .setup-ribbon {
-    min-height: 94px;
-    align-content: center;
-    flex-wrap: wrap;
+    min-height: 56px;
+    gap: 6px;
   }
 
   .ribbon-actions {
-    width: 100%;
-    padding-top: 6px;
+    width: auto;
+    padding-top: 0;
     justify-content: flex-end;
-    border-top: 1px solid rgba(111, 99, 80, 0.12);
+    gap: 5px;
+    border-top: 0;
+  }
+
+  .rig-chip {
+    display: none;
+  }
+
+  .ribbon-select {
+    padding-right: 5px;
+    padding-left: 6px;
+    display: block;
+  }
+
+  .ribbon-select > span {
+    display: none;
+  }
+
+  .ribbon-select select {
+    height: 100%;
+  }
+
+  .ribbon-select-mode {
+    width: 76px;
+  }
+
+  .ribbon-select-difficulty {
+    width: 72px;
+  }
+
+  .ribbon-select-side {
+    width: 96px;
+  }
+
+  .ribbon-select-speed {
+    width: 64px;
+  }
+
+  .wide-copy {
+    display: none;
+  }
+
+  .compact-copy {
+    display: inline;
+  }
+
+  .demo-toggle {
+    padding: 0 8px;
+  }
+
+  .setup-ribbon .text-button {
+    padding: 0 3px;
   }
 
   .workspace {
-    height: calc(100svh - 200px);
+    height: calc(100svh - 162px);
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) 186px;
     gap: 9px;
@@ -1675,16 +1727,12 @@ kbd {
   }
 
   .setup-ribbon {
-    overflow: visible;
-  }
-
-  .rig-chip {
-    display: none;
+    overflow-x: auto;
   }
 
   .workspace {
     min-height: 0;
-    height: calc(100svh - 218px);
+    height: calc(100svh - 174px);
   }
 
   .simulator-card {
@@ -1750,10 +1798,6 @@ kbd {
 
   .driving-wheel-overlay .steering-wheel-hitbox {
     width: calc(100% - 24px);
-  }
-
-  .segmented-control button {
-    padding: 0 9px;
   }
 
   .simulator-card {

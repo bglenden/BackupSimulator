@@ -149,6 +149,7 @@ interface PlanEvaluation {
   readonly minimumObstacleClearanceM: number;
   readonly maximumAbsArticulationRad: number;
   readonly maximumAbsSteeringFraction: number;
+  readonly setupSteeringEpisodeCount: number;
   readonly swoopAwayM: number;
   readonly swoopReturnM: number;
   readonly collisionCount: number;
@@ -169,6 +170,8 @@ const MAXIMUM_POSITION_ERROR_M = 0.08;
 const MAXIMUM_HEADING_ERROR_RAD = degreesToRadians(1);
 const ARTICULATION_RESERVE_RAD = degreesToRadians(7.5);
 const MAXIMUM_STEERING_FRACTION = 0.965;
+const MAXIMUM_SETUP_STEERING_EPISODES = 2;
+const MATERIAL_STEERING_WHEEL_ANGLE_DEG = 30;
 const SAMPLE_INTERVAL_SECONDS = 0.12;
 const CANONICAL_TARGET_DEPTH_M = 10.9;
 const ZERO_STEERING_CONTROL_POINTS = Object.freeze(
@@ -240,6 +243,38 @@ const CANONICAL_WARM_STARTS: readonly SmoothControlPlan[] = Object.freeze([
       -0.6403791214263003,
       0.43623819823597804,
       1.013702049002917,
+    ]),
+  },
+  // One-sign-change short-wheelbase solution normalized into default-rig
+  // coordinates. Its variation-diminishing spline seeds the intended single
+  // away-then-toward setup instead of the oscillatory canonical basin.
+  {
+    setupLengthM: 28.47493495414464,
+    setupControlPoints: Object.freeze([
+      0,
+      0.33304523661175306,
+      0.04845880389596715,
+      -0.2619262974434769,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -1.0563888167126223,
+    ]),
+    pulloutStraightM: 0,
+    pulloutLengthM: 17.92918761864773,
+    pulloutControlPoints: Object.freeze([
+      -0.20122061588439175,
+      -0.6430397426985266,
+      -0.9552249128944105,
+      -0.8686344857444196,
+      -0.6727000371891008,
+      -0.7253048319404309,
+      -0.6779600432841598,
+      -0.784226123690626,
+      0.08806422038491914,
+      1.0563888070429939,
     ]),
   },
 ]);
@@ -665,6 +700,23 @@ function maximumAbsSteeringFraction(
   return maximum;
 }
 
+function materialSteeringEpisodeCount(
+  steeringWheelDeg: readonly number[],
+): number {
+  let previousDirection = 0;
+  let episodes = 0;
+  for (const wheelDeg of steeringWheelDeg) {
+    const direction =
+      Math.abs(wheelDeg) < MATERIAL_STEERING_WHEEL_ANGLE_DEG
+        ? 0
+        : Math.sign(wheelDeg);
+    if (direction === 0 || direction === previousDirection) continue;
+    episodes += 1;
+    previousDirection = direction;
+  }
+  return episodes;
+}
+
 function makeSample(
   timeSeconds: number,
   phase: ManeuverPhase,
@@ -863,6 +915,9 @@ function evaluatePlan(
   const swoopReturnM =
     swoopAwayM - (setupAwayCoordinates.at(-1) ?? 0);
   const maximumSteeringFraction = maximumAbsSteeringFraction(plan);
+  const setupSteeringEpisodeCount = materialSteeringEpisodeCount(
+    setup.steeringWheelDeg,
+  );
   const articulationLimitRad =
     degreesToRadians(config.articulation.warningAngleDeg) -
     ARTICULATION_RESERVE_RAD;
@@ -890,6 +945,11 @@ function evaluatePlan(
       0,
       maximumSteeringFraction - MAXIMUM_STEERING_FRACTION,
     ) / 0.03,
+    Math.max(
+      0,
+      setupSteeringEpisodeCount -
+        MAXIMUM_SETUP_STEERING_EPISODES,
+    ),
     Math.max(0, MINIMUM_SWOOP_AWAY_M - swoopAwayM) / 0.1,
     Math.max(0, MINIMUM_SWOOP_RETURN_M - swoopReturnM) / 0.1,
     collisionCount * 20,
@@ -924,6 +984,8 @@ function evaluatePlan(
         MINIMUM_OBSTACLE_CLEARANCE_M) &&
     maximumAbsArticulationRad <= articulationLimitRad &&
     maximumSteeringFraction <= MAXIMUM_STEERING_FRACTION &&
+    setupSteeringEpisodeCount <=
+      MAXIMUM_SETUP_STEERING_EPISODES &&
     swoopAwayM >= MINIMUM_SWOOP_AWAY_M &&
     swoopReturnM >= MINIMUM_SWOOP_RETURN_M &&
     collisionCount === 0 &&
@@ -946,6 +1008,7 @@ function evaluatePlan(
     minimumObstacleClearanceM,
     maximumAbsArticulationRad,
     maximumAbsSteeringFraction: maximumSteeringFraction,
+    setupSteeringEpisodeCount,
     swoopAwayM,
     swoopReturnM,
     collisionCount,
@@ -1395,6 +1458,11 @@ function evaluationViolationRank(
       evaluation.selfIntersectionCount,
     Math.max(
       0,
+      evaluation.setupSteeringEpisodeCount -
+        MAXIMUM_SETUP_STEERING_EPISODES,
+    ),
+    Math.max(
+      0,
       MINIMUM_DRIVABLE_MARGIN_M -
         evaluation.minimumDrivableMarginM,
     ),
@@ -1470,8 +1538,15 @@ function choosePlan(
       evaluatePlan(request, unscaled),
       evaluatePlan(request, scaled),
     ];
-  }).sort((a, b) => a.score - b.score);
-  let best = initial[0];
+  });
+  let best = initial.reduce<PlanEvaluation | null>(
+    (incumbent, candidate) =>
+      incumbent === null ||
+      evaluationIsBetter(request, candidate, incumbent)
+        ? candidate
+        : incumbent,
+    null,
+  );
   if (!best) return null;
   if (best.feasible) return best;
 
@@ -1707,6 +1782,17 @@ function buildVerifiedManeuver(
   let minimumDrivableMarginM = Number.POSITIVE_INFINITY;
   let minimumObstacleClearanceM = Number.POSITIVE_INFINITY;
   let maximumAbsArticulationRad = 0;
+  if (
+    materialSteeringEpisodeCount(setup.steeringWheelDeg) >
+    MAXIMUM_SETUP_STEERING_EPISODES
+  ) {
+    return {
+      ok: false,
+      reason: "validation-failed",
+      message:
+        "The high-resolution replay added an extra setup steering swoop.",
+    };
+  }
   for (const sample of samples) {
     minimumDrivableMarginM = Math.min(
       minimumDrivableMarginM,

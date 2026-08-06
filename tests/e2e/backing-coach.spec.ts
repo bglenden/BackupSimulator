@@ -33,6 +33,17 @@ test("the simulator fits with supporting controls collapsed by default", async (
     ];
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
+      setupRibbon: (() => {
+        const ribbon = document.querySelector(".setup-ribbon");
+        const rect = ribbon?.getBoundingClientRect();
+        return ribbon && rect
+          ? {
+              height: rect.height,
+              clientWidth: ribbon.clientWidth,
+              scrollWidth: ribbon.scrollWidth,
+            }
+          : null;
+      })(),
       document: {
         width: document.documentElement.scrollWidth,
         height: document.documentElement.scrollHeight,
@@ -61,6 +72,11 @@ test("the simulator fits with supporting controls collapsed by default", async (
   expect(layout.document.width).toBeLessThanOrEqual(layout.viewport.width + 1);
   expect(layout.document.height).toBeLessThanOrEqual(
     layout.viewport.height + 1,
+  );
+  expect(layout.setupRibbon).not.toBeNull();
+  expect(layout.setupRibbon!.height).toBeLessThanOrEqual(60);
+  expect(layout.setupRibbon!.scrollWidth).toBeLessThanOrEqual(
+    layout.setupRibbon!.clientWidth + 1,
   );
   for (const [selector, box] of Object.entries(layout.boxes)) {
     expect(box, `${selector} should exist`).not.toBeNull();
@@ -294,8 +310,9 @@ test("the steering control stays opposite the selected campsite", async ({
   const overlay = page.getByRole("region", { name: "Steering control" });
   await expect(overlay).toHaveClass(/wheel-overlay-right/);
 
-  await page.getByRole("button", { name: "Driver side" }).click();
-  await expect(page.getByRole("button", { name: "Passenger side" })).toBeVisible();
+  const campsiteSide = page.getByLabel("Campsite side");
+  await campsiteSide.selectOption("passenger");
+  await expect(campsiteSide).toHaveValue("passenger");
   await expect(overlay).toHaveClass(/wheel-overlay-left/);
 });
 
@@ -353,7 +370,7 @@ test("guided mode marks the target steering position without the old grip box", 
   );
   await expect(page.locator(".grip-readout")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Unassisted" }).click();
+  await page.getByLabel("Training mode").selectOption("unassisted");
   await expect(wheel).toHaveAttribute("data-guide-visible", "false");
   await expect(page.locator(".wheel-guide-marker")).toHaveCount(0);
   await expect(page.locator(".wheel-guide-readout")).toHaveCount(0);
@@ -498,20 +515,15 @@ test("watch guided demo completes through the same keyboard input path", async (
     });
   });
 
-  const fastDemoSpeed = page.getByRole("button", {
-    name: "Fast demo speed",
-  });
-  const creepDemoSpeed = page.getByRole("button", {
-    name: "Creep demo speed",
-  });
-  await expect(fastDemoSpeed).toHaveAttribute("aria-pressed", "true");
-  await creepDemoSpeed.click();
-  await expect(creepDemoSpeed).toHaveAttribute("aria-pressed", "true");
-  await fastDemoSpeed.click();
+  const demoSpeed = page.getByLabel("Guided demo speed");
+  await expect(demoSpeed).toHaveValue("fast");
+  await demoSpeed.selectOption("creep");
+  await expect(demoSpeed).toHaveValue("creep");
+  await demoSpeed.selectOption("fast");
   await page
     .getByRole("button", { name: "Watch guided demo" })
     .click();
-  await expect(fastDemoSpeed).toHaveAttribute("aria-pressed", "true");
+  await expect(demoSpeed).toHaveValue("fast");
   await expect(page.locator(".app-shell")).toHaveAttribute(
     "data-guided-demo-active",
     "true",
@@ -743,11 +755,9 @@ test("a guided recovery can move away from contact without reopening the inciden
     await page.clock.runFor(durationMs);
   };
 
-  await page.getByRole("button", { name: "Driver side" }).click();
-  await page.getByRole("button", { name: "Unassisted" }).click();
-  await page
-    .getByRole("button", { name: "Guided", exact: true })
-    .click();
+  await page.getByLabel("Campsite side").selectOption("driver");
+  await page.getByLabel("Training mode").selectOption("unassisted");
+  await page.getByLabel("Training mode").selectOption("guided");
 
   await page.keyboard.down("ArrowUp");
   for (let step = 0; step < 500; step += 1) {
@@ -849,9 +859,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
     "data-ready",
     "true",
   );
-  await expect(
-    page.getByRole("button", { name: "Learn" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Difficulty")).toHaveValue("learn");
   const browserNow = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(new Date(browserNow + 1_000));
 

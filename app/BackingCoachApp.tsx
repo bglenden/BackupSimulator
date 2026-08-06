@@ -3817,80 +3817,81 @@ export function BackingCoachApp() {
       </header>
 
       <section className="setup-ribbon" aria-label="Practice setup">
-        <div className="segmented-control" aria-label="Training mode">
-          {(["guided", "unassisted"] as const).map((item) => (
-            <button
-              type="button"
-              key={item}
-              className={mode === item ? "active" : ""}
-              aria-pressed={mode === item}
-              disabled={guidedDemoActive}
-              onClick={() => changeMode(item)}
-            >
-              {item === "guided" ? "Guided" : "Unassisted"}
-            </button>
-          ))}
-        </div>
-        <div className="segmented-control" aria-label="Difficulty">
-          {(["learn", "practice", "challenge"] as const).map((item) => (
-            <button
-              type="button"
-              key={item}
-              className={difficulty === item ? "active" : ""}
-              aria-pressed={difficulty === item}
-              disabled={guidedDemoActive}
-              onClick={() => setDifficulty(item)}
-            >
-              {DIFFICULTY_LABELS[item]}
-            </button>
-          ))}
-        </div>
-        <button
-          className="mirror-button"
-          type="button"
-          disabled={guidedDemoActive}
-          onClick={() =>
-            setSide((current) =>
-              current === "driver" ? "passenger" : "driver",
-            )
-          }
-        >
-          <span aria-hidden="true">⇄</span>
-          {SIDE_LABELS[side]}
-        </button>
+        <label className="ribbon-select ribbon-select-mode">
+          <span>Mode</span>
+          <select
+            aria-label="Training mode"
+            value={mode}
+            disabled={guidedDemoActive}
+            onChange={(event) =>
+              changeMode(event.target.value as TrainingMode)
+            }
+          >
+            <option value="guided">Guided</option>
+            <option value="unassisted">Unassisted</option>
+          </select>
+        </label>
+        <label className="ribbon-select ribbon-select-difficulty">
+          <span>Level</span>
+          <select
+            aria-label="Difficulty"
+            value={difficulty}
+            disabled={guidedDemoActive}
+            onChange={(event) =>
+              setDifficulty(event.target.value as Difficulty)
+            }
+          >
+            {(["learn", "practice", "challenge"] as const).map(
+              (item) => (
+                <option value={item} key={item}>
+                  {DIFFICULTY_LABELS[item]}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+        <label className="ribbon-select ribbon-select-side">
+          <span>Site</span>
+          <select
+            aria-label="Campsite side"
+            value={side}
+            disabled={guidedDemoActive}
+            onChange={(event) =>
+              setSide(event.target.value as BackingSide)
+            }
+          >
+            <option value="passenger">Passenger side</option>
+            <option value="driver">Driver side</option>
+          </select>
+        </label>
         <div className="ribbon-spacer" />
         <p className="rig-chip" title={rigName}>
           <span aria-hidden="true">●</span> {rigName}
         </p>
         <div className="ribbon-actions">
-          <div
-            className="demo-speed-control"
-            role="group"
-            aria-label="Guided demo speed"
-          >
-            <button
-              type="button"
-              aria-label="Creep demo speed"
-              aria-pressed={!guidedDemoFast}
+          <label className="ribbon-select ribbon-select-speed">
+            <span>Speed</span>
+            <select
+              aria-label="Guided demo speed"
+              value={guidedDemoFast ? "fast" : "creep"}
               disabled={guidedDemoActive}
-              onClick={() => setGuidedDemoFast(false)}
+              onChange={(event) =>
+                setGuidedDemoFast(event.target.value === "fast")
+              }
             >
-              Creep
-            </button>
-            <button
-              type="button"
-              aria-label="Fast demo speed"
-              aria-pressed={guidedDemoFast}
-              disabled={guidedDemoActive}
-              onClick={() => setGuidedDemoFast(true)}
-            >
-              Fast
-            </button>
-          </div>
+              <option value="creep">Creep</option>
+              <option value="fast">Fast</option>
+            </select>
+          </label>
           <button
             className={`demo-toggle${guidedDemoActive ? " active" : ""}`}
             type="button"
             aria-pressed={guidedDemoActive}
+            aria-label={
+              guidedDemoActive
+                ? "Stop guided demo"
+                : "Watch guided demo"
+            }
             disabled={tutorialActive || replaying || attemptCompleted}
             onClick={() =>
               guidedDemoActive
@@ -3900,9 +3901,14 @@ export function BackingCoachApp() {
                 : startGuidedDemo()
             }
           >
-            {guidedDemoActive
-              ? "Stop guided demo"
-              : "Watch guided demo"}
+            <span className="wide-copy">
+              {guidedDemoActive
+                ? "Stop guided demo"
+                : "Watch guided demo"}
+            </span>
+            <span className="compact-copy" aria-hidden="true">
+              {guidedDemoActive ? "Stop demo" : "Demo"}
+            </span>
           </button>
           <button
             className="details-toggle"
@@ -3920,7 +3926,10 @@ export function BackingCoachApp() {
             disabled={tutorialActive || replaying || attemptCompleted}
             onClick={finishAttempt}
           >
-            End & review
+            <span className="wide-copy">End & review</span>
+            <span className="compact-copy" aria-hidden="true">
+              Review
+            </span>
           </button>
         </div>
       </section>
