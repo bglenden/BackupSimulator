@@ -285,6 +285,67 @@ test("guided mode marks the target steering position without the old grip box", 
   await expect(page.locator(".wheel-guide-readout")).toHaveCount(0);
 });
 
+test("stationary steering input does not move the guide target", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+  );
+  const browserNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(browserNow + 1_000));
+
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const phase = page.locator(".simulator-status .eyebrow");
+  const setWheelToGuide = async () => {
+    const targetDeg = Number(
+      await wheel.getAttribute("data-guide-target-deg"),
+    );
+    await wheel.evaluate((element, requestedDeg) => {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Home",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      const key = requestedDeg >= 0 ? "ArrowLeft" : "ArrowRight";
+      const count = Math.round(Math.abs(requestedDeg) / 12);
+      for (let step = 0; step < count; step += 1) {
+        element.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+    }, targetDeg);
+  };
+
+  await page.keyboard.down("ArrowUp");
+  for (let step = 0; step < 500; step += 1) {
+    if ((await phase.textContent()) === "Setup ready") break;
+    await setWheelToGuide();
+    await page.clock.runFor(240);
+  }
+  await page.keyboard.up("ArrowUp");
+  await expect(phase).toHaveText("Setup ready");
+
+  const initialTarget = await wheel.getAttribute(
+    "data-guide-target-deg",
+  );
+  await setWheelToGuide();
+  await page.clock.runFor(240);
+  await expect(wheel).toHaveAttribute(
+    "data-guide-target-deg",
+    initialTarget ?? "",
+  );
+});
+
 test("the maximum guided steering rate is configurable", async ({ page }) => {
   await page.getByRole("button", { name: "Rig setup" }).click();
   const rate = page.getByLabel("Maximum guided steering rate");

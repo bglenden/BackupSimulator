@@ -2908,29 +2908,17 @@ export function BackingCoachApp() {
       }
       maneuverGuideSampleIndexRef.current = distanceCursor;
     } else if (setupReached) {
-      let transitionCursor = Math.max(
+      // The stopped samples between the setup handoff and reversal describe
+      // how long a driver needs to turn the wheel at the configured maximum
+      // rate. They are not different geometric targets: the rig pose is
+      // unchanged throughout the transition. Show the final reversal
+      // setpoint while stopped instead of making the marker walk through
+      // those implementation samples as the driver follows it.
+      maneuverGuideSampleIndexRef.current = Math.max(
         maneuverGuideSampleIndexRef.current,
         Math.max(0, setupTransitionStartIndex - 1),
+        Math.max(0, ghostPath.reversalSampleIndex - 1),
       );
-      // Keyboard steering moves in 12-degree steps while the 0.25-turn/s
-      // transition samples are 10.8 degrees apart. Advance sequentially once
-      // the driver is within a little over half a key step; a nearest-sample
-      // search can otherwise oscillate forever between adjacent samples.
-      const matchedSteeringToleranceDeg = 7;
-      while (transitionCursor < ghostPath.reversalSampleIndex) {
-        const nextSample =
-          ghostPath.maneuverSamples[transitionCursor + 1];
-        if (
-          nextSample?.gear !== "stopped" ||
-          Math.abs(
-            displayedWheel - nextSample.steeringWheelDeg,
-          ) > matchedSteeringToleranceDeg
-        ) {
-          break;
-        }
-        transitionCursor += 1;
-      }
-      maneuverGuideSampleIndexRef.current = transitionCursor;
     } else {
       const minimumIndex = maneuverGuideSampleIndexRef.current;
       const maximumIndex = Math.min(
@@ -3035,6 +3023,11 @@ export function BackingCoachApp() {
         : setupGuideWheelDeg;
   const guideGear = recoveryActive
     ? recoveryControl?.gear
+    : setupReached &&
+        !hasReversed &&
+        maneuverGuideSample?.gear === "stopped" &&
+        Math.abs(displayedWheel - guideWheelTargetDeg) < 20
+      ? "reverse"
     : maneuverGuideSample?.gear === "stopped"
       ? "stopped"
       : maneuverGuideSample?.gear;
