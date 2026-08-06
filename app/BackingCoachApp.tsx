@@ -45,6 +45,10 @@ import {
 import { planRecovery } from "./recovery-planner";
 import type { RecoveryPlan } from "./recovery-planner";
 import {
+  planCampsiteManeuver,
+  type ManeuverSample,
+} from "./campsite-maneuver";
+import {
   projectBoundsForView,
   projectPointForView,
 } from "./simulator-view";
@@ -91,6 +95,8 @@ interface GhostPath {
   backingStates: readonly RigState[];
   backingSteeringWheelDeg: readonly number[];
   setupState: RigState;
+  maneuverSamples: readonly ManeuverSample[];
+  reversalSampleIndex: number;
 }
 
 interface AttemptFrame {
@@ -513,6 +519,47 @@ function makeGhostPath(
   maxSteeringWheelTurnsPerSecond: number,
   replannedFrom?: RigState | null,
 ): GhostPath {
+  if (!replannedFrom) {
+    const planned = planCampsiteManeuver({
+      startState: scenario.startState,
+      side: scenario.side,
+      targetTrailerPose: scenario.targetPose,
+      obstacles: scenario.obstacles,
+      config,
+      maxSteeringWheelTurnsPerSecond,
+    });
+    if (planned.ok) {
+      const { maneuver } = planned;
+      const setupSamples = maneuver.samples.slice(
+        0,
+        maneuver.reversalSampleIndex + 1,
+      );
+      const maneuverSamples = maneuver.samples.slice(
+        maneuver.reversalSampleIndex,
+      );
+      return {
+        setup: setupSamples.map((sample) => sample.trailerRearCenter),
+        setupTruck: setupSamples.map((sample) => ({
+          ...sample.state.truckRearAxle,
+        })),
+        setupStates: setupSamples.map((sample) => sample.state),
+        setupSteeringWheelDeg: setupSamples.map(
+          (sample) => sample.steeringWheelDeg,
+        ),
+        backing: maneuverSamples.map(
+          (sample) => sample.trailerRearCenter,
+        ),
+        backingStates: maneuverSamples.map((sample) => sample.state),
+        backingSteeringWheelDeg: maneuverSamples.map(
+          (sample) => sample.steeringWheelDeg,
+        ),
+        setupState:
+          maneuver.samples[maneuver.reversalSampleIndex].state,
+        maneuverSamples: maneuver.samples,
+        reversalSampleIndex: maneuver.reversalSampleIndex,
+      };
+    }
+  }
   const canonical = buildCampsiteCoachingGuide(
     scenario.startState,
     scenario.sideSign,
@@ -544,6 +591,8 @@ function makeGhostPath(
       backingGuide?.steeringWheelDeg ??
       canonical.backingSteeringWheelDeg,
     setupState: canonical.setupState,
+    maneuverSamples: [],
+    reversalSampleIndex: canonical.setupStates.length - 1,
   };
 }
 
@@ -1387,6 +1436,7 @@ export function BackingCoachApp() {
   const backingElapsedSecondsRef = useRef(0);
   const backingGuideWheelDegRef = useRef(0);
   const backingInitialArticulationRef = useRef(0);
+  const maneuverGuideSampleIndexRef = useRef(0);
   const attemptCompletedRef = useRef(false);
   const blockedRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -1642,6 +1692,7 @@ export function BackingCoachApp() {
     backingElapsedSecondsRef.current = 0;
     backingGuideWheelDegRef.current = 0;
     backingInitialArticulationRef.current = 0;
+    maneuverGuideSampleIndexRef.current = 0;
     setReplannedFrom(null);
     setResult(null);
     attemptCompletedRef.current = false;
@@ -2634,13 +2685,92 @@ export function BackingCoachApp() {
         ghostPath.setupSteeringWheelDeg.length - 1,
       )
     ] ?? 0;
+  let maneuverGuideSample: ManeuverSample | undefined;
+  if (ghostPath.maneuverSamples.length > 0) {
+    const minimumIndex = hasReversed
+      ? Math.max(
+          maneuverGuideSampleIndexRef.current,
+          ghostPath.reversalSampleIndex,
+        )
+      : maneuverGuideSampleIndexRef.current;
+    const maximumIndex = Math.min(
+      ghostPath.maneuverSamples.length - 1,
+      minimumIndex + 180,
+    );
+    let closestIndex = minimumIndex;
+    let closestCost = Number.POSITIVE_INFINITY;
+    for (let index = minimumIndex; index <= maximumIndex; index += 1) {
+      const sample = ghostPath.maneuverSamples[index];
+      const positionError = Math.hypot(
+        sample.state.truckRearAxle.x - displayedState.truckRearAxle.x,
+        sample.state.truckRearAxle.y - displayedState.truckRearAxle.y,
+      );
+      const truckHeadingError = Math.abs(
+        normalizeAngle(
+          sample.state.truckHeadingRad -
+            displayedState.truckHeadingRad,
+        ),
+      );
+      const trailerHeadingError = Math.abs(
+        normalizeAngle(
+          sample.state.trailerHeadingRad -
+            displayedState.trailerHeadingRad,
+        ),
+      );
+      const gearMismatch =
+        direction !== 0 &&
+        sample.gear !== "stopped" &&
+        (direction > 0 ? sample.gear !== "forward" : sample.gear !== "reverse")
+          ? 1.5
+          : 0;
+      const steeringError =
+        Math.abs(sample.steeringWheelDeg - displayedWheel) / 360;
+      const cost =
+        positionError +
+        truckHeadingError * 0.8 +
+        trailerHeadingError * 0.65 +
+        steeringError * 0.45 +
+        gearMismatch;
+      if (cost < closestCost) {
+        closestCost = cost;
+        closestIndex = index;
+      }
+    }
+    if (closestCost < 1.4 || closestIndex === minimumIndex) {
+      maneuverGuideSampleIndexRef.current = closestIndex;
+    }
+    maneuverGuideSample =
+      ghostPath.maneuverSamples[
+        Math.min(
+          ghostPath.maneuverSamples.length - 1,
+          maneuverGuideSampleIndexRef.current + 1,
+        )
+      ];
+  }
   const guideWheelTargetDeg = recoveryActive
     ? (recoveryControl?.steeringWheelDeg ?? 0)
+    : setupReached && !hasReversed
+      ? 0
+    : maneuverGuideSample?.phase === "backing"
+      ? backingGuideWheelDeg
+    : maneuverGuideSample
+      ? maneuverGuideSample.steeringWheelDeg
     : hasReversed
       ? backingGuideWheelDeg
       : setupReached
         ? (ghostPath.backingSteeringWheelDeg[0] ?? 0)
         : setupGuideWheelDeg;
+  const guideGear = recoveryActive
+    ? recoveryControl?.gear
+    : setupReached && !hasReversed
+      ? Math.abs(displayedWheel) >= 20
+        ? "stopped"
+        : "reverse"
+    : maneuverGuideSample?.phase === "backing"
+      ? "reverse"
+    : maneuverGuideSample?.gear === "stopped"
+      ? "stopped"
+      : maneuverGuideSample?.gear;
   const guideWheelMarkerVisible =
     !replaying &&
     !attemptCompleted &&
@@ -2689,6 +2819,10 @@ export function BackingCoachApp() {
           ? "Placement ready"
           : placementIsReady
             ? "Stop here"
+            : maneuverGuideSample?.phase === "pull-up"
+              ? "Planned pull-forward"
+              : maneuverGuideSample?.phase === "final-backing"
+                ? "Final back-in"
             : liveBackingSteeringTarget.straightening
               ? "Chase the trailer"
               : "Build the angle";
@@ -2717,6 +2851,20 @@ export function BackingCoachApp() {
           ? "centre the wheel"
           : `turn the wheel ${recoveryControl.steeringWheelDeg > 0 ? "left" : "right"} to ${wheelTurns.toFixed(1)} turns`;
       return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then hold ${recoveryControl.gear === "forward" ? "↑" : "↓"}. Release when the next step appears.`;
+    }
+    if (hasReversed && maneuverGuideSample) {
+      const targetTurns = Math.abs(guideWheelTargetDeg / 360);
+      const wheelInstruction =
+        targetTurns < 0.06
+          ? "centre the wheel"
+          : `turn the wheel ${guideWheelTargetDeg > 0 ? "left" : "right"} to ${targetTurns.toFixed(2)} turns`;
+      if (guideGear === "stopped") {
+        return `Stop and ${wheelInstruction}. Keep the rig still until the guide marker settles.`;
+      }
+      if (guideGear === "forward") {
+        return `${wheelInstruction}, then hold ↑ for the planned pull-forward. Release when the coach asks for the next steering position.`;
+      }
+      return `${wheelInstruction}, then hold ↓ and keep the trailer rear in the coach corridor.`;
     }
     if (!hasReversed) {
       if (setupReached) {
@@ -2938,6 +3086,8 @@ export function BackingCoachApp() {
                 aria-valuetext={`${wheelDeg > 0 ? "left" : wheelDeg < 0 ? "right" : "centred"}, ${steeringWheelTurns.toFixed(1)} of ${steeringWheelLimitTurns.toFixed(1)} turns${guideWheelMarkerVisible ? `; guide target ${guideTargetLabel}` : ""}`}
                 data-guide-visible={guideWheelMarkerVisible}
                 data-guide-target-deg={Math.round(guideWheelTargetDeg)}
+                data-guide-gear={guideGear ?? "stopped"}
+                data-guide-phase={maneuverGuideSample?.phase ?? "setup"}
                 onPointerDown={onWheelPointerDown}
                 onPointerMove={onWheelPointerMove}
                 onPointerUp={releaseWheel}

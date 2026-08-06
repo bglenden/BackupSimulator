@@ -546,6 +546,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
     "data-ready",
     "true",
   );
+  await page.getByRole("button", { name: "Challenge" }).click();
   const browserNow = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(new Date(browserNow + 1_000));
 
@@ -590,22 +591,41 @@ test("the live coaching cues complete the canonical back-in without contact", as
   );
   await expect(cue).toContainText("wheel is centred");
 
-  await page.keyboard.down("ArrowDown");
-  for (let step = 0; step < 550; step += 1) {
+  let heldKey: "ArrowUp" | "ArrowDown" | null = null;
+  for (let step = 0; step < 1_100; step += 1) {
     const phaseText = await phase.textContent();
-    if (phaseText === "Stop here") break;
+    if (
+      phaseText === "Stop here" ||
+      phaseText === "Placement ready"
+    ) {
+      break;
+    }
 
     const cueText = (await cue.textContent()) ?? "";
-    await setWheelTo(
-      Number(await wheel.getAttribute("data-guide-target-deg")),
-    );
+    if (step % 2 === 0) {
+      await setWheelTo(
+        Number(await wheel.getAttribute("data-guide-target-deg")),
+      );
+    }
+    const guideGear = await wheel.getAttribute("data-guide-gear");
+    const requestedKey =
+      guideGear === "forward"
+        ? "ArrowUp"
+        : guideGear === "reverse"
+          ? "ArrowDown"
+          : null;
+    if (requestedKey !== heldKey) {
+      if (heldKey) await page.keyboard.up(heldKey);
+      if (requestedKey) await page.keyboard.down(requestedKey);
+      heldKey = requestedKey;
+    }
     await page.clock.runFor(120);
     expect(
       await page.locator(".incident-banner").count(),
       `unexpected incident while following cue: ${cueText}`,
     ).toBe(0);
   }
-  await page.keyboard.up("ArrowDown");
+  if (heldKey) await page.keyboard.up(heldKey);
 
   await expect(phase).toHaveText("Placement ready");
   await expect(page.locator(".incident-banner")).toHaveCount(0);
