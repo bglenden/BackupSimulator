@@ -685,6 +685,39 @@ test("guided demo steering changes smoothly at the configured physical rate", as
   expect(largestFortyMillisecondStep).toBeLessThanOrEqual(5);
 });
 
+test("fast guided demo completes in the embedded viewport without contact", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  test.skip(
+    testInfo.project.name !== "embedded-browser",
+    "The production-sized maneuver needs the embedded browser project.",
+  );
+  await page.setViewportSize({ width: 643, height: 890 });
+  await page
+    .getByRole("button", { name: "Watch guided demo" })
+    .click();
+
+  const appShell = page.locator(".app-shell");
+  const phase = page.locator(".simulator-status .eyebrow");
+  for (let step = 0; step < 360; step += 1) {
+    if (
+      (await page.locator(".incident-banner").count()) > 0 ||
+      (await phase.textContent()) === "Placement ready"
+    ) {
+      break;
+    }
+    await page.waitForTimeout(250);
+  }
+
+  await expect(page.locator(".incident-banner")).toHaveCount(0);
+  await expect(phase).toHaveText("Placement ready");
+  await expect(appShell).toHaveAttribute(
+    "data-trailer-envelope-inside-pad",
+    "true",
+  );
+});
+
 test("the maximum guided steering rate is configurable", async ({ page }) => {
   await page.getByRole("button", { name: "Rig setup" }).click();
   const rate = page.getByLabel("Maximum guided steering rate");

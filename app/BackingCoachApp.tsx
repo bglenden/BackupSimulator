@@ -177,7 +177,6 @@ const MAXIMUM_PARKED_HEADING_ERROR_DEG = 8;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 1.8;
-const GUIDED_DEMO_CONTROL_INTERVAL_MS = 20;
 const DOUBLE_TAP_WINDOW_MS = 380;
 
 const DEFAULT_RIG_FORM: RigForm = {
@@ -1943,7 +1942,11 @@ export function BackingCoachApp() {
     speedMps: number;
   } | null>(null);
   const steeringWheelHitboxRef = useRef<HTMLDivElement>(null);
+  const steeringKeyDirectionRef = useRef<-1 | 0 | 1>(0);
   const guidedDemoActiveRef = useRef(false);
+  const guidedDemoHeldSteeringCodeRef = useRef<
+    "ArrowLeft" | "ArrowRight" | null
+  >(null);
   const guidedDemoHeldDriveCodeRef = useRef<
     "ArrowUp" | "ArrowDown" | null
   >(null);
@@ -2182,6 +2185,8 @@ export function BackingCoachApp() {
     setRigState(initial);
     wheelDegRef.current = 0;
     setWheelDeg(0);
+    steeringKeyDirectionRef.current = 0;
+    guidedDemoHeldSteeringCodeRef.current = null;
     lastDirectionRef.current = 1;
     setLastDirection(1);
     elapsedRef.current = 0;
@@ -2447,6 +2452,26 @@ export function BackingCoachApp() {
       lastTime = now;
 
       if (!blockedRef.current) {
+        const steeringKeyDirection =
+          steeringKeyDirectionRef.current;
+        if (steeringKeyDirection !== 0) {
+          const maximumWheelDeg =
+            maximumSteeringWheelAngleDeg(rigConfig.steering);
+          const nextWheelDeg = clamp(
+            wheelDegRef.current +
+              steeringKeyDirection *
+                maxSteeringWheelTurnsPerSecond *
+                360 *
+                deltaSeconds,
+            -maximumWheelDeg,
+            maximumWheelDeg,
+          );
+          if (nextWheelDeg !== wheelDegRef.current) {
+            wheelDegRef.current = nextWheelDeg;
+            setWheelDeg(nextWheelDeg);
+          }
+        }
+
         let baseCreepSpeedMps =
           mode === "guided" || recoveryRef.current
             ? coachingCreepSpeedMps(
@@ -3584,13 +3609,11 @@ export function BackingCoachApp() {
       target: Window | HTMLElement,
       type: "keydown" | "keyup",
       code: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight",
-      repeat = false,
     ) => {
       target.dispatchEvent(
         new KeyboardEvent(type, {
           key: code,
           code,
-          repeat,
           bubbles: true,
           cancelable: true,
         }),
@@ -3631,14 +3654,41 @@ export function BackingCoachApp() {
     [dispatchGuidedDemoKey, guidedDemoFast],
   );
 
+  const setGuidedDemoSteeringCode = useCallback(
+    (nextCode: "ArrowLeft" | "ArrowRight" | null) => {
+      const currentCode =
+        guidedDemoHeldSteeringCodeRef.current;
+      if (currentCode === nextCode) return;
+      const steeringControl = steeringWheelHitboxRef.current;
+      if (!steeringControl) return;
+      if (currentCode) {
+        dispatchGuidedDemoKey(
+          steeringControl,
+          "keyup",
+          currentCode,
+        );
+      }
+      guidedDemoHeldSteeringCodeRef.current = nextCode;
+      if (nextCode) {
+        dispatchGuidedDemoKey(
+          steeringControl,
+          "keydown",
+          nextCode,
+        );
+      }
+    },
+    [dispatchGuidedDemoKey],
+  );
+
   const stopGuidedDemo = useCallback(
     (message?: string) => {
       guidedDemoActiveRef.current = false;
+      setGuidedDemoSteeringCode(null);
       setGuidedDemoDriveCode(null);
       setGuidedDemoActive(false);
       if (message) setAnnouncement(message);
     },
-    [setGuidedDemoDriveCode],
+    [setGuidedDemoDriveCode, setGuidedDemoSteeringCode],
   );
 
   const startGuidedDemo = useCallback(() => {
@@ -3682,10 +3732,7 @@ export function BackingCoachApp() {
 
   useEffect(() => {
     if (!guidedDemoActive) return;
-    const fineSteeringStepDeg =
-      maxSteeringWheelTurnsPerSecond *
-      360 *
-      (GUIDED_DEMO_CONTROL_INTERVAL_MS / 1000);
+    let animationFrame = 0;
     const tick = () => {
       const guidance = guidedDemoGuidanceRef.current;
       if (guidance.incident) {
@@ -3707,22 +3754,13 @@ export function BackingCoachApp() {
 
       const steeringErrorDeg =
         guidance.targetWheelDeg - wheelDegRef.current;
-      if (
-        Math.abs(steeringErrorDeg) > fineSteeringStepDeg
-      ) {
-        const steeringControl = steeringWheelHitboxRef.current;
-        if (steeringControl) {
-          const steeringCode =
-            steeringErrorDeg > 0 ? "ArrowLeft" : "ArrowRight";
-          dispatchGuidedDemoKey(
-            steeringControl,
-            "keydown",
-            steeringCode,
-            true,
-          );
-          dispatchGuidedDemoKey(steeringControl, "keyup", steeringCode);
-        }
-      }
+      const nextSteeringCode =
+        Math.abs(steeringErrorDeg) <= 1.5
+          ? null
+          : steeringErrorDeg > 0
+            ? "ArrowLeft"
+            : "ArrowRight";
+      setGuidedDemoSteeringCode(nextSteeringCode);
 
       const nextDriveCode =
         guidance.gear === "forward"
@@ -3735,22 +3773,19 @@ export function BackingCoachApp() {
         Math.abs(guidance.targetWheelDeg) <= 24 &&
         Math.abs(steeringErrorDeg) <= 12;
       setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
+      animationFrame = window.requestAnimationFrame(tick);
     };
     tick();
-    const interval = window.setInterval(
-      tick,
-      GUIDED_DEMO_CONTROL_INTERVAL_MS,
-    );
     return () => {
-      window.clearInterval(interval);
+      window.cancelAnimationFrame(animationFrame);
+      setGuidedDemoSteeringCode(null);
       setGuidedDemoDriveCode(null);
     };
   }, [
-    dispatchGuidedDemoKey,
     guidedDemoActive,
     guidedDemoFast,
-    maxSteeringWheelTurnsPerSecond,
     setGuidedDemoDriveCode,
+    setGuidedDemoSteeringCode,
     stopGuidedDemo,
   ]);
 
@@ -4062,24 +4097,38 @@ export function BackingCoachApp() {
                   ) {
                     return;
                   }
-                  const steeringStepDeg = event.nativeEvent.repeat
-                    ? maxSteeringWheelTurnsPerSecond *
-                      360 *
-                      (GUIDED_DEMO_CONTROL_INTERVAL_MS / 1000)
-                    : 12;
                   if (event.key === "ArrowLeft") {
                     event.preventDefault();
-                    setWheel(
-                      wheelDegRef.current + steeringStepDeg,
-                    );
+                    if (!event.nativeEvent.isTrusted) {
+                      steeringKeyDirectionRef.current = 1;
+                    } else {
+                      setWheel(wheelDegRef.current + 12);
+                    }
                   } else if (event.key === "ArrowRight") {
                     event.preventDefault();
-                    setWheel(
-                      wheelDegRef.current - steeringStepDeg,
-                    );
+                    if (!event.nativeEvent.isTrusted) {
+                      steeringKeyDirectionRef.current = -1;
+                    } else {
+                      setWheel(wheelDegRef.current - 12);
+                    }
                   } else if (event.key === "Home") {
                     event.preventDefault();
                     setWheel(0);
+                  }
+                }}
+                onKeyUp={(event) => {
+                  if (
+                    !event.nativeEvent.isTrusted &&
+                    (event.key === "ArrowLeft" ||
+                      event.key === "ArrowRight")
+                  ) {
+                    event.preventDefault();
+                    steeringKeyDirectionRef.current = 0;
+                  }
+                }}
+                onBlur={() => {
+                  if (!guidedDemoActiveRef.current) {
+                    steeringKeyDirectionRef.current = 0;
                   }
                 }}
               >
