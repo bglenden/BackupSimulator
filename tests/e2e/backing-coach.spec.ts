@@ -346,6 +346,104 @@ test("stationary steering input does not move the guide target", async ({
   );
 });
 
+test("watch guided demo completes through the same keyboard input path", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  test.skip(
+    testInfo.project.name !== "laptop",
+    "The complete demo needs one representative browser size.",
+  );
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+  );
+  const browserNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(browserNow + 1_000));
+  await page.evaluate(() => {
+    const demoWindow = window as typeof window & {
+      __guidedDemoKeyCodes?: string[];
+      __guidedDemoSawFast?: boolean;
+    };
+    demoWindow.__guidedDemoKeyCodes = [];
+    demoWindow.__guidedDemoSawFast = false;
+    window.addEventListener("keydown", (event) => {
+      if (!event.isTrusted) {
+        demoWindow.__guidedDemoKeyCodes?.push(event.code);
+      }
+    });
+    new MutationObserver(() => {
+      if (
+        [...document.querySelectorAll(".telemetry-card")].some(
+          (card) =>
+            card.textContent?.includes("Motion") &&
+            card.textContent.includes("fast"),
+        )
+      ) {
+        demoWindow.__guidedDemoSawFast = true;
+      }
+    }).observe(document.body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+
+  await page
+    .getByRole("button", { name: "Watch guided demo" })
+    .click();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-guided-demo-active",
+    "true",
+  );
+  await expect(page.getByText("Live demo", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("slider", { name: "Steering wheel" }),
+  ).toHaveAttribute("aria-disabled", "true");
+
+  const phase = page.locator(".simulator-status .eyebrow");
+  for (let step = 0; step < 1_200; step += 1) {
+    if ((await phase.textContent()) === "Placement ready") break;
+    await page.clock.runFor(240);
+  }
+
+  await expect(phase).toHaveText("Placement ready");
+  await expect(page.locator(".incident-banner")).toHaveCount(0);
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-guided-demo-active",
+    "false",
+  );
+  await expect(
+    page.getByRole("button", { name: "Watch guided demo" }),
+  ).toBeVisible();
+  const demoKeyCodes = await page.evaluate(
+    () =>
+      (
+        window as typeof window & {
+          __guidedDemoKeyCodes?: string[];
+        }
+      ).__guidedDemoKeyCodes ?? [],
+  );
+  expect(demoKeyCodes).toContain("ArrowUp");
+  expect(demoKeyCodes).toContain("ArrowDown");
+  expect(
+    demoKeyCodes.includes("ArrowLeft") ||
+      demoKeyCodes.includes("ArrowRight"),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as typeof window & {
+            __guidedDemoSawFast?: boolean;
+          }
+        ).__guidedDemoSawFast,
+    ),
+  ).toBe(false);
+});
+
 test("the maximum guided steering rate is configurable", async ({ page }) => {
   await page.getByRole("button", { name: "Rig setup" }).click();
   const rate = page.getByLabel("Maximum guided steering rate");
@@ -508,7 +606,9 @@ test("a guided recovery can move away from contact without reopening the inciden
 
   await page.getByRole("button", { name: "Driver side" }).click();
   await page.getByRole("button", { name: "Unassisted" }).click();
-  await page.getByRole("button", { name: "Guided" }).click();
+  await page
+    .getByRole("button", { name: "Guided", exact: true })
+    .click();
 
   await page.keyboard.down("ArrowUp");
   for (let step = 0; step < 500; step += 1) {

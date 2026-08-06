@@ -428,6 +428,18 @@ input:disabled {
   text-transform: uppercase;
 }
 
+.demo-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px !important;
+  background: var(--teal-soft) !important;
+  color: #17646b !important;
+  font-size: 9px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .canvas-wrap {
   min-height: 0;
   flex: 1;
@@ -565,6 +577,25 @@ input:disabled {
   cursor: pointer;
   font-size: 9px;
   font-weight: 720;
+}
+
+.demo-toggle {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(45, 127, 136, 0.42);
+  border-radius: 8px;
+  background: rgba(215, 236, 235, 0.56);
+  color: #17646b;
+  cursor: pointer;
+  font-size: 9px;
+  font-weight: 760;
+}
+
+.demo-toggle:hover:not(:disabled),
+.demo-toggle.active {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: #fffdf7;
 }
 
 .details-toggle:hover {

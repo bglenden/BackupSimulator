@@ -1547,6 +1547,7 @@ export function BackingCoachApp() {
   const [replaying, setReplaying] = useState(false);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
+  const [guidedDemoActive, setGuidedDemoActive] = useState(false);
   const [announcement, setAnnouncement] = useState(
     "Backing Coach is ready.",
   );
@@ -1587,6 +1588,27 @@ export function BackingCoachApp() {
     gear: ManeuverGear;
     speedMps: number;
   } | null>(null);
+  const steeringWheelHitboxRef = useRef<HTMLDivElement>(null);
+  const guidedDemoActiveRef = useRef(false);
+  const guidedDemoHeldDriveCodeRef = useRef<
+    "ArrowUp" | "ArrowDown" | null
+  >(null);
+  const guidedDemoSteeringBudgetMsRef = useRef(0);
+  const guidedDemoGuidanceRef = useRef<{
+    targetWheelDeg: number;
+    gear: ManeuverGear | undefined;
+    placementIsReady: boolean;
+    readyToFinish: boolean;
+    incident: boolean;
+    attemptCompleted: boolean;
+  }>({
+    targetWheelDeg: 0,
+    gear: "stopped",
+    placementIsReady: false,
+    readyToFinish: false,
+    incident: false,
+    attemptCompleted: false,
+  });
   const attemptCompletedRef = useRef(false);
   const blockedRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -1988,7 +2010,7 @@ export function BackingCoachApp() {
     const driveDirectionForCode = (code: string): -1 | 1 =>
       code === "ArrowUp" || code === "KeyW" ? 1 : -1;
     const isTyping = (target: EventTarget | null) => {
-      const element = target as HTMLElement | null;
+      const element = target instanceof Element ? target : null;
       return Boolean(
         element?.closest("input, textarea, select, [contenteditable='true']"),
       );
@@ -2002,6 +2024,7 @@ export function BackingCoachApp() {
         event.code === "KeyS"
       ) {
         event.preventDefault();
+        if (guidedDemoActiveRef.current && event.isTrusted) return;
         if (
           !event.repeat &&
           keysRef.current.size === 0
@@ -2027,6 +2050,7 @@ export function BackingCoachApp() {
         event.code === "KeyS"
       ) {
         event.preventDefault();
+        if (guidedDemoActiveRef.current && event.isTrusted) return;
         const releasedDirection = driveDirectionForCode(event.code);
         keysRef.current.delete(event.code);
         const next = updateDirectionFromKeys();
@@ -2524,7 +2548,7 @@ export function BackingCoachApp() {
   );
 
   const onWheelPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (blockedRef.current) return;
+    if (guidedDemoActiveRef.current || blockedRef.current) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const x = event.clientX - (rect.left + rect.width / 2);
     const y = rect.top + rect.height / 2 - event.clientY;
@@ -3184,6 +3208,157 @@ export function BackingCoachApp() {
     return `Hold near ${targetTurns.toFixed(2)} turns ${targetDirection} and creep slowly. Correct early, before the path tightens.`;
   })();
 
+  const dispatchGuidedDemoKey = useCallback(
+    (
+      target: Window | HTMLElement,
+      type: "keydown" | "keyup",
+      code: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight",
+    ) => {
+      target.dispatchEvent(
+        new KeyboardEvent(type, {
+          key: code,
+          code,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    },
+    [],
+  );
+
+  const setGuidedDemoDriveCode = useCallback(
+    (nextCode: "ArrowUp" | "ArrowDown" | null) => {
+      const currentCode = guidedDemoHeldDriveCodeRef.current;
+      if (currentCode === nextCode) return;
+      if (currentCode) {
+        dispatchGuidedDemoKey(document.body, "keyup", currentCode);
+      }
+      guidedDemoHeldDriveCodeRef.current = nextCode;
+      if (nextCode) {
+        dispatchGuidedDemoKey(document.body, "keydown", nextCode);
+      }
+    },
+    [dispatchGuidedDemoKey],
+  );
+
+  const stopGuidedDemo = useCallback(
+    (message?: string) => {
+      guidedDemoActiveRef.current = false;
+      setGuidedDemoDriveCode(null);
+      setGuidedDemoActive(false);
+      if (message) setAnnouncement(message);
+    },
+    [setGuidedDemoDriveCode],
+  );
+
+  const startGuidedDemo = useCallback(() => {
+    stopGuidedDemo();
+    setMode("guided");
+    setGhostOn(true);
+    setPredictionOn(true);
+    setCuesOn(true);
+    setTutorialActive(false);
+    setActivePanel(null);
+    restartAttempt();
+    setAssisted(true);
+    guidedDemoSteeringBudgetMsRef.current = 0;
+    guidedDemoActiveRef.current = true;
+    setGuidedDemoActive(true);
+    setAnnouncement(
+      "Guided demo started. It is following the live wheel marker and motion cues.",
+    );
+  }, [restartAttempt, stopGuidedDemo]);
+
+  useEffect(() => {
+    guidedDemoActiveRef.current = guidedDemoActive;
+  }, [guidedDemoActive]);
+
+  useEffect(() => {
+    guidedDemoGuidanceRef.current = {
+      targetWheelDeg: guideWheelTargetDeg,
+      gear: guideGear,
+      placementIsReady,
+      readyToFinish,
+      incident: Boolean(incident),
+      attemptCompleted,
+    };
+  }, [
+    attemptCompleted,
+    guideGear,
+    guideWheelTargetDeg,
+    incident,
+    placementIsReady,
+    readyToFinish,
+  ]);
+
+  useEffect(() => {
+    if (!guidedDemoActive) return;
+    const steeringStepIntervalMs =
+      (12 / (maxSteeringWheelTurnsPerSecond * 360)) * 1000;
+    const tick = () => {
+      const guidance = guidedDemoGuidanceRef.current;
+      if (guidance.incident) {
+        stopGuidedDemo(
+          "Guided demo stopped because the rig reached an incident.",
+        );
+        return;
+      }
+      if (guidance.attemptCompleted) {
+        stopGuidedDemo();
+        return;
+      }
+      if (guidance.placementIsReady || guidance.readyToFinish) {
+        stopGuidedDemo(
+          "Guided demo complete. The live steering and motion cues placed the trailer without bypassing the simulator.",
+        );
+        return;
+      }
+
+      const steeringErrorDeg =
+        guidance.targetWheelDeg - wheelDegRef.current;
+      guidedDemoSteeringBudgetMsRef.current += 40;
+      if (
+        Math.abs(steeringErrorDeg) > 6 &&
+        guidedDemoSteeringBudgetMsRef.current >=
+          steeringStepIntervalMs
+      ) {
+        const steeringControl = steeringWheelHitboxRef.current;
+        if (steeringControl) {
+          const steeringCode =
+            steeringErrorDeg > 0 ? "ArrowLeft" : "ArrowRight";
+          dispatchGuidedDemoKey(
+            steeringControl,
+            "keydown",
+            steeringCode,
+          );
+          dispatchGuidedDemoKey(steeringControl, "keyup", steeringCode);
+          guidedDemoSteeringBudgetMsRef.current -=
+            steeringStepIntervalMs;
+        }
+      }
+
+      const nextDriveCode =
+        guidance.gear === "forward"
+          ? "ArrowUp"
+          : guidance.gear === "reverse"
+            ? "ArrowDown"
+            : null;
+      setGuidedDemoDriveCode(nextDriveCode);
+    };
+    tick();
+    const interval = window.setInterval(tick, 40);
+    return () => {
+      window.clearInterval(interval);
+      setGuidedDemoDriveCode(null);
+    };
+  }, [
+    dispatchGuidedDemoKey,
+    guidedDemoActive,
+    maxSteeringWheelTurnsPerSecond,
+    setGuidedDemoDriveCode,
+    stopGuidedDemo,
+  ]);
+
   const bestForCurrent = history
     .filter(
       (item) =>
@@ -3219,6 +3394,7 @@ export function BackingCoachApp() {
     <main
       className="app-shell"
       data-ready={settingsLoaded && historyLoaded ? "true" : "false"}
+      data-guided-demo-active={guidedDemoActive ? "true" : "false"}
     >
       <header className="topbar">
         <div className="brand-lockup">
@@ -3237,6 +3413,7 @@ export function BackingCoachApp() {
             className="quiet-button"
             type="button"
             onClick={() => {
+              stopGuidedDemo();
               stopMotion();
               setTutorialActive(true);
               setTutorialStep(0);
@@ -3249,19 +3426,30 @@ export function BackingCoachApp() {
             className="quiet-button"
             type="button"
             onClick={() => {
+              stopGuidedDemo();
               stopMotion();
               setActivePanel("history");
             }}
           >
             History
           </button>
-          <button className="quiet-button" type="button" onClick={openRigPanel}>
+          <button
+            className="quiet-button"
+            type="button"
+            onClick={() => {
+              stopGuidedDemo();
+              openRigPanel();
+            }}
+          >
             Rig setup
           </button>
           <button
             className="primary-button compact"
             type="button"
-            onClick={restartAttempt}
+            onClick={() => {
+              stopGuidedDemo();
+              restartAttempt();
+            }}
           >
             New attempt
           </button>
@@ -3276,6 +3464,7 @@ export function BackingCoachApp() {
               key={item}
               className={mode === item ? "active" : ""}
               aria-pressed={mode === item}
+              disabled={guidedDemoActive}
               onClick={() => changeMode(item)}
             >
               {item === "guided" ? "Guided" : "Unassisted"}
@@ -3289,6 +3478,7 @@ export function BackingCoachApp() {
               key={item}
               className={difficulty === item ? "active" : ""}
               aria-pressed={difficulty === item}
+              disabled={guidedDemoActive}
               onClick={() => setDifficulty(item)}
             >
               {DIFFICULTY_LABELS[item]}
@@ -3298,6 +3488,7 @@ export function BackingCoachApp() {
         <button
           className="mirror-button"
           type="button"
+          disabled={guidedDemoActive}
           onClick={() =>
             setSide((current) =>
               current === "driver" ? "passenger" : "driver",
@@ -3329,6 +3520,9 @@ export function BackingCoachApp() {
                 <span>{collisions} contact{collisions === 1 ? "" : "s"}</span>
               ) : null}
               {assisted ? <span className="assisted-badge">Assisted</span> : null}
+              {guidedDemoActive ? (
+                <span className="demo-badge">Live demo</span>
+              ) : null}
             </div>
           </div>
 
@@ -3350,10 +3544,12 @@ export function BackingCoachApp() {
                 </div>
               </div>
               <div
+                ref={steeringWheelHitboxRef}
                 className="steering-wheel-hitbox"
                 role="slider"
-                tabIndex={0}
+                tabIndex={guidedDemoActive ? -1 : 0}
                 aria-label="Steering wheel"
+                aria-disabled={guidedDemoActive}
                 aria-valuemin={steeringWheelMinimum}
                 aria-valuemax={steeringWheelLimit}
                 aria-valuenow={Math.round(wheelDeg)}
@@ -3370,6 +3566,12 @@ export function BackingCoachApp() {
                   dragRef.current = null;
                 }}
                 onKeyDown={(event) => {
+                  if (
+                    guidedDemoActiveRef.current &&
+                    event.nativeEvent.isTrusted
+                  ) {
+                    return;
+                  }
                   if (event.key === "ArrowLeft") {
                     event.preventDefault();
                     setWheel(wheelDegRef.current + 12);
@@ -3428,6 +3630,7 @@ export function BackingCoachApp() {
               <button
                 className="wheel-centre-button"
                 type="button"
+                disabled={guidedDemoActive}
                 onClick={() => setWheel(0)}
                 aria-label="Centre steering wheel"
                 title="Centre steering wheel"
@@ -3502,6 +3705,23 @@ export function BackingCoachApp() {
               fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to stop
             </p>
             <div className="simulator-footer-actions">
+              <button
+                className={`demo-toggle${guidedDemoActive ? " active" : ""}`}
+                type="button"
+                aria-pressed={guidedDemoActive}
+                disabled={tutorialActive || replaying || attemptCompleted}
+                onClick={() =>
+                  guidedDemoActive
+                    ? stopGuidedDemo(
+                        "Guided demo stopped. Manual control is ready.",
+                      )
+                    : startGuidedDemo()
+                }
+              >
+                {guidedDemoActive
+                  ? "Stop guided demo"
+                  : "Watch guided demo"}
+              </button>
               <button
                 className="details-toggle"
                 type="button"
