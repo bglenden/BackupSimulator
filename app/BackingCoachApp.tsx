@@ -177,6 +177,7 @@ const MAXIMUM_PARKED_HEADING_ERROR_DEG = 8;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 1.8;
+const GUIDED_DEMO_CONTROL_INTERVAL_MS = 20;
 const DOUBLE_TAP_WINDOW_MS = 380;
 
 const DEFAULT_RIG_FORM: RigForm = {
@@ -1947,7 +1948,6 @@ export function BackingCoachApp() {
     "ArrowUp" | "ArrowDown" | null
   >(null);
   const guidedDemoDriveFastRef = useRef(false);
-  const guidedDemoSteeringBudgetMsRef = useRef(0);
   const guidedDemoGuidanceRef = useRef<{
     targetWheelDeg: number;
     gear: ManeuverGear | undefined;
@@ -3584,11 +3584,13 @@ export function BackingCoachApp() {
       target: Window | HTMLElement,
       type: "keydown" | "keyup",
       code: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight",
+      repeat = false,
     ) => {
       target.dispatchEvent(
         new KeyboardEvent(type, {
           key: code,
           code,
+          repeat,
           bubbles: true,
           cancelable: true,
         }),
@@ -3649,7 +3651,6 @@ export function BackingCoachApp() {
     setActivePanel(null);
     restartAttempt();
     setAssisted(true);
-    guidedDemoSteeringBudgetMsRef.current = 0;
     guidedDemoActiveRef.current = true;
     setGuidedDemoActive(true);
     setAnnouncement(
@@ -3681,10 +3682,10 @@ export function BackingCoachApp() {
 
   useEffect(() => {
     if (!guidedDemoActive) return;
-    const demoTimeScale = guidedDemoFast ? FAST_SPEED_MULTIPLIER : 1;
-    const steeringStepIntervalMs =
-      (12 / (maxSteeringWheelTurnsPerSecond * 360)) *
-      (1000 / demoTimeScale);
+    const fineSteeringStepDeg =
+      maxSteeringWheelTurnsPerSecond *
+      360 *
+      (GUIDED_DEMO_CONTROL_INTERVAL_MS / 1000);
     const tick = () => {
       const guidance = guidedDemoGuidanceRef.current;
       if (guidance.incident) {
@@ -3706,11 +3707,8 @@ export function BackingCoachApp() {
 
       const steeringErrorDeg =
         guidance.targetWheelDeg - wheelDegRef.current;
-      guidedDemoSteeringBudgetMsRef.current += 40;
       if (
-        Math.abs(steeringErrorDeg) > 6 &&
-        guidedDemoSteeringBudgetMsRef.current >=
-          steeringStepIntervalMs
+        Math.abs(steeringErrorDeg) > fineSteeringStepDeg
       ) {
         const steeringControl = steeringWheelHitboxRef.current;
         if (steeringControl) {
@@ -3720,10 +3718,9 @@ export function BackingCoachApp() {
             steeringControl,
             "keydown",
             steeringCode,
+            true,
           );
           dispatchGuidedDemoKey(steeringControl, "keyup", steeringCode);
-          guidedDemoSteeringBudgetMsRef.current -=
-            steeringStepIntervalMs;
         }
       }
 
@@ -3740,7 +3737,10 @@ export function BackingCoachApp() {
       setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
     };
     tick();
-    const interval = window.setInterval(tick, 40);
+    const interval = window.setInterval(
+      tick,
+      GUIDED_DEMO_CONTROL_INTERVAL_MS,
+    );
     return () => {
       window.clearInterval(interval);
       setGuidedDemoDriveCode(null);
@@ -4062,12 +4062,21 @@ export function BackingCoachApp() {
                   ) {
                     return;
                   }
+                  const steeringStepDeg = event.nativeEvent.repeat
+                    ? maxSteeringWheelTurnsPerSecond *
+                      360 *
+                      (GUIDED_DEMO_CONTROL_INTERVAL_MS / 1000)
+                    : 12;
                   if (event.key === "ArrowLeft") {
                     event.preventDefault();
-                    setWheel(wheelDegRef.current + 12);
+                    setWheel(
+                      wheelDegRef.current + steeringStepDeg,
+                    );
                   } else if (event.key === "ArrowRight") {
                     event.preventDefault();
-                    setWheel(wheelDegRef.current - 12);
+                    setWheel(
+                      wheelDegRef.current - steeringStepDeg,
+                    );
                   } else if (event.key === "Home") {
                     event.preventDefault();
                     setWheel(0);

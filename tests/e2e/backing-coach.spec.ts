@@ -639,6 +639,52 @@ test("watch guided demo completes through the same keyboard input path", async (
   ).toBe(true);
 });
 
+test("guided demo steering changes smoothly at the configured physical rate", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "laptop",
+    "The steering trace needs one representative browser size.",
+  );
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-ready",
+    "true",
+    { timeout: 20_000 },
+  );
+  const browserNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(browserNow + 1_000));
+  await page
+    .getByRole("button", { name: "Watch guided demo" })
+    .click();
+
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const samples: number[] = [];
+  for (let step = 0; step < 800; step += 1) {
+    await page.clock.runFor(40);
+    samples.push(Number(await wheel.getAttribute("aria-valuenow")));
+    if (
+      samples.length >= 20 &&
+      Math.max(...samples) - Math.min(...samples) >= 48
+    ) {
+      break;
+    }
+  }
+
+  expect(Math.max(...samples) - Math.min(...samples)).toBeGreaterThanOrEqual(
+    48,
+  );
+  const largestFortyMillisecondStep = Math.max(
+    ...samples.slice(1).map((value, index) =>
+      Math.abs(value - samples[index]),
+    ),
+  );
+  // At the default 0.25 turns/second, the wheel can physically move 3.6°
+  // during a 40 ms sample. Allow rounding to the integer ARIA value.
+  expect(largestFortyMillisecondStep).toBeLessThanOrEqual(5);
+});
+
 test("the maximum guided steering rate is configurable", async ({ page }) => {
   await page.getByRole("button", { name: "Rig setup" }).click();
   const rate = page.getByLabel("Maximum guided steering rate");
