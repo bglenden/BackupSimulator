@@ -55,7 +55,7 @@ function requestFor(side, difficulty = "learn") {
   const padMinimumX = 23.5 - geometry.padWidth / 2;
   const padMaximumX = 23.5 + geometry.padWidth / 2;
   const padFarY =
-    14 + sideSign * (geometry.road / 2 + 10.4);
+    14 + sideSign * (geometry.road / 2 + 12.5);
   const drivableArea =
     sideSign === -1
       ? [
@@ -64,14 +64,14 @@ function requestFor(side, difficulty = "learn") {
           { x: padMinimumX, y: padFarY },
           { x: padMaximumX, y: padFarY },
           { x: padMaximumX, y: roadMinimumY },
-          { x: 40, y: roadMinimumY },
-          { x: 40, y: roadMaximumY },
+          { x: 44, y: roadMinimumY },
+          { x: 44, y: roadMaximumY },
           { x: 0, y: roadMaximumY },
         ]
       : [
           { x: 0, y: roadMinimumY },
-          { x: 40, y: roadMinimumY },
-          { x: 40, y: roadMaximumY },
+          { x: 44, y: roadMinimumY },
+          { x: 44, y: roadMaximumY },
           { x: padMaximumX, y: roadMaximumY },
           { x: padMaximumX, y: padFarY },
           { x: padMinimumX, y: padFarY },
@@ -101,7 +101,7 @@ function obstaclesFor(difficulty, side) {
   }[difficulty];
   const padX = 23.5 - geometry.padWidth / 2;
   const entranceY = 14 + sideSign * (geometry.road / 2);
-  const farY = entranceY + sideSign * 10.4;
+  const farY = entranceY + sideSign * 12.5;
   const treeOffset =
     difficulty === "challenge" ? 1 : difficulty === "practice" ? 0.7 : 0.62;
   return [

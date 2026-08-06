@@ -167,7 +167,8 @@ const SETTINGS_KEY = "backing-coach-settings-v1";
 const SETTINGS_VERSION = 2;
 const HISTORY_KEY = "backing-coach-history-v1";
 const WELCOME_KEY = "backing-coach-welcome-v1";
-const WORLD = { minX: 0, maxX: 40, minY: 0, maxY: 28 };
+const WORLD = { minX: 0, maxX: 44, minY: -2.5, maxY: 30.5 };
+const SIMULATOR_CAMERA = { ...WORLD, minX: 2 };
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 1.8;
@@ -432,9 +433,9 @@ function makeScenario(
   const sideSign: 1 | -1 = side === "driver" ? 1 : -1;
   const roadCenterY = 14;
   const geometry = {
-    learn: { road: 7.4, padWidth: 5.3, padLength: 10.4, treeRadius: 0.34 },
-    practice: { road: 7.4, padWidth: 4.4, padLength: 10.4, treeRadius: 0.46 },
-    challenge: { road: 7.4, padWidth: 3.72, padLength: 10.4, treeRadius: 0.56 },
+    learn: { road: 7.4, padWidth: 5.3, padLength: 12.5, treeRadius: 0.34 },
+    practice: { road: 7.4, padWidth: 4.4, padLength: 12.5, treeRadius: 0.46 },
+    challenge: { road: 7.4, padWidth: 3.72, padLength: 12.5, treeRadius: 0.56 },
   }[difficulty];
   const padCenterX = 23.5;
   const entranceY = roadCenterY + sideSign * (geometry.road / 2);
@@ -831,7 +832,7 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.clearRect(0, 0, rect.width, rect.height);
 
   const margin = 18;
-  const viewBounds = projectBoundsForView(WORLD, SIMULATOR_VIEW);
+  const viewBounds = projectBoundsForView(SIMULATOR_CAMERA, SIMULATOR_VIEW);
   const scale = Math.min(
     (rect.width - margin * 2) / (viewBounds.maxX - viewBounds.minX),
     (rect.height - margin * 2) / (viewBounds.maxY - viewBounds.minY),
@@ -951,8 +952,12 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.fillRect(0, 0, rect.width, rect.height);
   context.strokeStyle = "rgba(69, 91, 67, .12)";
   context.lineWidth = 1;
-  for (let y = 1; y < 28; y += 2.2) {
-    for (let x = 1 + (Math.floor(y) % 2) * 0.7; x < 38; x += 2.6) {
+  for (let y = WORLD.minY + 1; y < WORLD.maxY; y += 2.2) {
+    for (
+      let x = WORLD.minX + 1 + (Math.floor(y) % 2) * 0.7;
+      x < WORLD.maxX - 2;
+      x += 2.6
+    ) {
       const blade = map({ x, y });
       context.beginPath();
       context.moveTo(blade.x - 2, blade.y + 2);
@@ -993,8 +998,14 @@ function drawSimulator(canvas: HTMLCanvasElement, options: DrawOptions): void {
   context.moveTo(roadBottom.x, roadBottom.y);
   context.lineTo(roadBottomEnd.x, roadBottomEnd.y);
   context.stroke();
-  const centreLeft = map({ x: 0, y: options.scenario.roadCenterY });
-  const centreRight = map({ x: 38, y: options.scenario.roadCenterY });
+  const centreLeft = map({
+    x: WORLD.minX,
+    y: options.scenario.roadCenterY,
+  });
+  const centreRight = map({
+    x: WORLD.maxX,
+    y: options.scenario.roadCenterY,
+  });
   context.beginPath();
   context.moveTo(centreLeft.x, centreLeft.y);
   context.lineTo(centreRight.x, centreRight.y);

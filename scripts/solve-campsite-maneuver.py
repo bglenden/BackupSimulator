@@ -201,7 +201,7 @@ def make_drivable_area(geometry: Geometry) -> np.ndarray:
     road_maximum_y = 14 + geometry.road_width_m / 2
     pad_minimum_x = 23.5 - geometry.pad_width_m / 2
     pad_maximum_x = 23.5 + geometry.pad_width_m / 2
-    pad_far_y = road_minimum_y - 10.4
+    pad_far_y = road_minimum_y - 12.5
     return np.asarray(
         [
             (0, road_minimum_y),
