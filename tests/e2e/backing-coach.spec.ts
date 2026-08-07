@@ -664,9 +664,11 @@ test("watch guided demo completes through the same touch-drive control path", as
     const demoWindow = window as typeof window & {
       __guidedDemoDriveSelections?: string[];
       __guidedDemoSawFast?: boolean;
+      __guidedDemoWheelSamples?: number[];
     };
     demoWindow.__guidedDemoDriveSelections = [];
     demoWindow.__guidedDemoSawFast = false;
+    demoWindow.__guidedDemoWheelSamples = [];
     const recordDriveState = () => {
       const direction = document
         .querySelector(".app-shell")
@@ -686,6 +688,17 @@ test("watch guided demo completes through the same touch-drive control path", as
         )
       ) {
         demoWindow.__guidedDemoSawFast = true;
+      }
+      const wheelValue = Number(
+        document
+          .querySelector('[role="slider"][aria-label="Steering wheel"]')
+          ?.getAttribute("aria-valuenow"),
+      );
+      if (
+        Number.isFinite(wheelValue) &&
+        demoWindow.__guidedDemoWheelSamples?.at(-1) !== wheelValue
+      ) {
+        demoWindow.__guidedDemoWheelSamples?.push(wheelValue);
       }
     };
     new MutationObserver(recordDriveState).observe(document.body, {
@@ -766,6 +779,57 @@ test("watch guided demo completes through the same touch-drive control path", as
   );
   expect(demoDriveSelections).toContain("forward");
   expect(demoDriveSelections).toContain("reverse");
+  const unnecessaryStops = demoDriveSelections.filter(
+    (selection, index, selections) =>
+      selection === "stopped" &&
+      index > 0 &&
+      index < selections.length - 1 &&
+      selections[index - 1] === selections[index + 1],
+  );
+  expect(
+    unnecessaryStops,
+    `the demo should not stop merely to catch its steering target: ${demoDriveSelections.join(" → ")}`,
+  ).toHaveLength(0);
+  const wheelSamples = await page.evaluate(
+    () =>
+      (
+        window as typeof window & {
+          __guidedDemoWheelSamples?: number[];
+        }
+      ).__guidedDemoWheelSamples ?? [],
+  );
+  const materialSwingDeg = 12;
+  let steeringDirection = 0;
+  const initialWheelSample = wheelSamples[0] ?? 0;
+  let steeringExtreme = initialWheelSample;
+  let steeringReversals = 0;
+  for (const wheelSample of wheelSamples.slice(1)) {
+    if (steeringDirection === 0) {
+      const initialDelta = wheelSample - initialWheelSample;
+      if (Math.abs(initialDelta) >= materialSwingDeg) {
+        steeringDirection = Math.sign(initialDelta);
+        steeringExtreme = wheelSample;
+      }
+    } else if (steeringDirection > 0) {
+      steeringExtreme = Math.max(steeringExtreme, wheelSample);
+      if (steeringExtreme - wheelSample >= materialSwingDeg) {
+        steeringReversals += 1;
+        steeringDirection = -1;
+        steeringExtreme = wheelSample;
+      }
+    } else {
+      steeringExtreme = Math.min(steeringExtreme, wheelSample);
+      if (wheelSample - steeringExtreme >= materialSwingDeg) {
+        steeringReversals += 1;
+        steeringDirection = 1;
+        steeringExtreme = wheelSample;
+      }
+    }
+  }
+  expect(
+    steeringReversals,
+    `the demo should not hunt through repeated ${materialSwingDeg}° steering corrections: ${steeringReversals} reversals`,
+  ).toBeLessThanOrEqual(12);
   await expect(
     page.getByRole("button", { name: "Stop driving" }),
   ).toHaveAttribute("aria-pressed", "true");
