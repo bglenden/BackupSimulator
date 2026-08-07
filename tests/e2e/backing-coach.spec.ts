@@ -9,6 +9,31 @@ async function expandDrivingDetails(page: Page) {
   ).toBeVisible();
 }
 
+async function selectDriveDirection(
+  page: Page,
+  direction: "forward" | "reverse" | "stop",
+) {
+  const label =
+    direction === "forward"
+      ? "Drive forward"
+      : direction === "reverse"
+        ? "Drive reverse"
+        : "Stop driving";
+  await page.getByRole("button", { name: label, exact: true }).click();
+}
+
+async function selectDriveSpeed(
+  page: Page,
+  speed: "creep" | "fast",
+) {
+  await page
+    .getByRole("button", {
+      name: speed === "fast" ? "Fast speed" : "Creep speed",
+      exact: true,
+    })
+    .click();
+}
+
 async function installBatchedAnimationFrames(
   page: Page,
   frameDurationMs: number,
@@ -309,8 +334,15 @@ test("driving instructions and attempt actions use the compact control surfaces"
   const steeringControl = page.getByLabel("Steering control");
   const practiceSetup = page.getByLabel("Practice setup");
 
-  await expect(steeringControl).toContainText("Hold ↑/↓");
-  await expect(steeringControl).toContainText("Double-tap");
+  await expect(
+    steeringControl.getByRole("group", { name: "Drive direction" }),
+  ).toBeVisible();
+  await expect(
+    steeringControl.getByRole("group", { name: "Drive speed" }),
+  ).toBeVisible();
+  await expect(
+    steeringControl.getByRole("button", { name: "Stop driving" }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(
     practiceSetup.getByRole("button", { name: "Watch guided demo" }),
   ).toBeVisible();
@@ -402,7 +434,7 @@ test("the steering control grows to use available laptop space", async ({
   );
 });
 
-test("a real drive cycle moves, steers, and stops on key release", async ({
+test("a real drive cycle moves, steers, and stops with latched controls", async ({
   page,
 }) => {
   await expandDrivingDetails(page);
@@ -418,10 +450,11 @@ test("a real drive cycle moves, steers, and stops on key release", async ({
     .locator("strong");
   await expect(motion).toContainText("stopped");
 
-  await page.keyboard.down("ArrowUp");
+  await selectDriveDirection(page, "forward");
   await expect(motion).toContainText("forward");
   await page.waitForTimeout(1_100);
-  await page.keyboard.up("ArrowUp");
+  await expect(motion).toContainText("forward");
+  await selectDriveDirection(page, "stop");
   await expect(motion).toContainText("stopped");
   await expect(attemptStatus).not.toContainText("0:00");
 
@@ -434,10 +467,10 @@ test("a real drive cycle moves, steers, and stops on key release", async ({
   await page.mouse.move(box.x + 8, box.y + box.height / 2, { steps: 8 });
   await page.mouse.up();
 
-  await page.keyboard.down("ArrowDown");
+  await selectDriveDirection(page, "reverse");
   await expect(motion).toContainText("reverse");
   await page.waitForTimeout(1_500);
-  await page.keyboard.up("ArrowDown");
+  await selectDriveDirection(page, "stop");
   await expect(motion).toContainText("stopped");
   await expect(hitchAngle).not.toHaveText("0.0°");
 });
@@ -454,25 +487,20 @@ test("the steering control stays opposite the selected campsite", async ({
   await expect(overlay).toHaveClass(/wheel-overlay-left/);
 });
 
-test("W and S remain forward and reverse aliases", async ({ page }) => {
+test("keyboard driving bindings are removed", async ({ page }) => {
   await expandDrivingDetails(page);
   const motion = page
     .getByRole("region", { name: "Live telemetry" })
     .locator(".telemetry-card")
     .filter({ hasText: "Motion" });
 
-  await page.keyboard.down("w");
-  await expect(motion).toContainText("forward");
-  await page.keyboard.up("w");
-  await expect(motion).toContainText("stopped");
-
-  await page.keyboard.down("s");
-  await expect(motion).toContainText("reverse");
-  await page.keyboard.up("s");
-  await expect(motion).toContainText("stopped");
+  for (const key of ["w", "s", "ArrowUp", "ArrowDown"]) {
+    await page.keyboard.press(key);
+    await expect(motion).toContainText("stopped");
+  }
 });
 
-test("a quick second direction press runs fast only until release", async ({
+test("creep and fast remain selected until explicitly changed", async ({
   page,
 }) => {
   await expandDrivingDetails(page);
@@ -481,15 +509,22 @@ test("a quick second direction press runs fast only until release", async ({
     .locator(".telemetry-card")
     .filter({ hasText: "Motion" });
 
-  for (const key of ["ArrowUp", "ArrowDown"]) {
-    await page.keyboard.down(key);
-    await expect(motion).toContainText("creep");
-    await page.keyboard.up(key);
-    await page.keyboard.down(key);
-    await expect(motion).toContainText("fast");
-    await page.keyboard.up(key);
-    await expect(motion).toContainText("stopped");
-  }
+  await selectDriveDirection(page, "forward");
+  await expect(motion).toContainText("forward · creep");
+  await selectDriveSpeed(page, "fast");
+  await expect(motion).toContainText("forward · fast");
+  await selectDriveDirection(page, "stop");
+  await expect(motion).toContainText("stopped");
+  await expect(
+    page.getByRole("button", { name: "Fast speed" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  await selectDriveDirection(page, "reverse");
+  await expect(motion).toContainText("reverse · fast");
+  await selectDriveSpeed(page, "creep");
+  await expect(motion).toContainText("reverse · creep");
+  await selectDriveDirection(page, "reverse");
+  await expect(motion).toContainText("stopped");
 });
 
 test("guided mode marks the target steering position without the old grip box", async ({
@@ -587,13 +622,13 @@ test("stationary steering input does not move the guide target", async ({
     "forward",
   );
 
-  await page.keyboard.down("ArrowUp");
+  await selectDriveDirection(page, "forward");
   for (let step = 0; step < 500; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
     await setWheelToGuide();
     await page.clock.runFor(240);
   }
-  await page.keyboard.up("ArrowUp");
+  await selectDriveDirection(page, "stop");
   await expect(phase).toHaveText("Setup ready");
 
   const initialTarget = await wheel.getAttribute(
@@ -607,7 +642,7 @@ test("stationary steering input does not move the guide target", async ({
   );
 });
 
-test("watch guided demo completes through the same keyboard input path", async ({
+test("watch guided demo completes through the same touch-drive control path", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -627,17 +662,22 @@ test("watch guided demo completes through the same keyboard input path", async (
   await page.getByLabel("Campsite side").selectOption("passenger");
   await page.evaluate(() => {
     const demoWindow = window as typeof window & {
-      __guidedDemoKeyCodes?: string[];
+      __guidedDemoDriveSelections?: string[];
       __guidedDemoSawFast?: boolean;
     };
-    demoWindow.__guidedDemoKeyCodes = [];
+    demoWindow.__guidedDemoDriveSelections = [];
     demoWindow.__guidedDemoSawFast = false;
-    window.addEventListener("keydown", (event) => {
-      if (!event.isTrusted) {
-        demoWindow.__guidedDemoKeyCodes?.push(event.code);
+    const recordDriveState = () => {
+      const direction = document
+        .querySelector(".app-shell")
+        ?.getAttribute("data-drive-direction");
+      if (
+        direction &&
+        demoWindow.__guidedDemoDriveSelections?.at(-1) !==
+          direction
+      ) {
+        demoWindow.__guidedDemoDriveSelections?.push(direction);
       }
-    });
-    new MutationObserver(() => {
       if (
         [...document.querySelectorAll(".telemetry-card")].some(
           (card) =>
@@ -647,11 +687,14 @@ test("watch guided demo completes through the same keyboard input path", async (
       ) {
         demoWindow.__guidedDemoSawFast = true;
       }
-    }).observe(document.body, {
+    };
+    new MutationObserver(recordDriveState).observe(document.body, {
+      attributes: true,
       childList: true,
       characterData: true,
       subtree: true,
     });
+    recordDriveState();
   });
 
   const demoSpeed = page.getByLabel("Guided demo speed");
@@ -713,20 +756,19 @@ test("watch guided demo completes through the same keyboard input path", async (
   await expect(
     page.getByRole("button", { name: "Watch guided demo" }),
   ).toBeVisible();
-  const demoKeyCodes = await page.evaluate(
+  const demoDriveSelections = await page.evaluate(
     () =>
       (
         window as typeof window & {
-          __guidedDemoKeyCodes?: string[];
+          __guidedDemoDriveSelections?: string[];
         }
-      ).__guidedDemoKeyCodes ?? [],
+      ).__guidedDemoDriveSelections ?? [],
   );
-  expect(demoKeyCodes).toContain("ArrowUp");
-  expect(demoKeyCodes).toContain("ArrowDown");
-  expect(
-    demoKeyCodes.includes("ArrowLeft") ||
-      demoKeyCodes.includes("ArrowRight"),
-  ).toBe(true);
+  expect(demoDriveSelections).toContain("forward");
+  expect(demoDriveSelections).toContain("reverse");
+  await expect(
+    page.getByRole("button", { name: "Stop driving" }),
+  ).toHaveAttribute("aria-pressed", "true");
   expect(
     await page.evaluate(
       () =>
@@ -1044,19 +1086,19 @@ test("a guided recovery can move away from contact without reopening the inciden
   await page.getByLabel("Training mode").selectOption("unassisted");
   await page.getByLabel("Training mode").selectOption("guided");
 
-  await page.keyboard.down("ArrowUp");
+  await selectDriveDirection(page, "forward");
   for (let step = 0; step < 500; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
     await followGuideForStep(240);
   }
-  await page.keyboard.up("ArrowUp");
+  await selectDriveDirection(page, "stop");
   await expect(phase).toHaveText("Setup ready");
   await setWheelTo(
     Number(await wheel.getAttribute("data-guide-target-deg")),
   );
-  await expect(cue).toContainText("Hold ↓");
+  await expect(cue).toContainText("Tap Reverse");
 
-  await page.keyboard.down("ArrowDown");
+  await selectDriveDirection(page, "reverse");
   for (let step = 0; step < 145; step += 1) {
     await followGuideForStep();
   }
@@ -1068,8 +1110,11 @@ test("a guided recovery can move away from contact without reopening the inciden
     if ((await page.locator(".incident-banner").count()) > 0) break;
     await page.clock.runFor(120);
   }
-  await page.keyboard.up("ArrowDown");
   await expect(page.locator(".incident-banner")).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveAttribute(
+    "data-drive-direction",
+    "stopped",
+  );
   const hitchAngleText = await page
     .getByRole("region", { name: "Live telemetry" })
     .locator(".telemetry-card")
@@ -1094,28 +1139,29 @@ test("a guided recovery can move away from contact without reopening the inciden
     "Rear prediction",
   );
 
-  let heldKey: "ArrowUp" | "ArrowDown" | null = null;
+  let selectedDirection: "forward" | "reverse" | "stop" = "stop";
   let previousCue = "";
   for (let step = 0; step < 600; step += 1) {
     if ((await phase.textContent()) !== "Guided recovery") break;
     const cueText = (await cue.textContent()) ?? "";
-    const requestedKey = cueText.includes("hold ↑")
-      ? "ArrowUp"
-      : cueText.includes("hold ↓")
-        ? "ArrowDown"
-        : null;
+    const requestedDirection = cueText.includes("tap Forward")
+      ? "forward"
+      : cueText.includes("tap Reverse")
+        ? "reverse"
+        : "stop";
     if (cueText !== previousCue) {
-      if (heldKey) await page.keyboard.up(heldKey);
-      heldKey = null;
+      if (selectedDirection !== "stop") {
+        await selectDriveDirection(page, "stop");
+      }
+      selectedDirection = "stop";
       await setWheelTo(
         Number(await wheel.getAttribute("data-guide-target-deg")),
       );
       previousCue = cueText;
     }
-    if (requestedKey !== heldKey) {
-      if (heldKey) await page.keyboard.up(heldKey);
-      if (requestedKey) await page.keyboard.down(requestedKey);
-      heldKey = requestedKey;
+    if (requestedDirection !== selectedDirection) {
+      await selectDriveDirection(page, requestedDirection);
+      selectedDirection = requestedDirection;
     }
     await followGuideForStep();
     expect(
@@ -1123,7 +1169,9 @@ test("a guided recovery can move away from contact without reopening the inciden
       `contact reopened while following recovery cue: ${cueText}`,
     ).toBe(0);
   }
-  if (heldKey) await page.keyboard.up(heldKey);
+  if (selectedDirection !== "stop") {
+    await selectDriveDirection(page, "stop");
+  }
 
   await expect(phase).not.toHaveText("Guided recovery");
   await expect(page.locator(".incident-banner")).toHaveCount(0);
@@ -1174,7 +1222,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
       }
     }, targetDeg);
   };
-  await page.keyboard.down("ArrowUp");
+  await selectDriveDirection(page, "forward");
   for (let step = 0; step < 500; step += 1) {
     if ((await phase.textContent()) === "Setup ready") break;
     await setWheelTo(
@@ -1182,14 +1230,14 @@ test("the live coaching cues complete the canonical back-in without contact", as
     );
     await page.clock.runFor(240);
   }
-  await page.keyboard.up("ArrowUp");
+  await selectDriveDirection(page, "stop");
   await expect(phase).toHaveText("Setup ready");
   await setWheelTo(
     Number(await wheel.getAttribute("data-guide-target-deg")),
   );
-  await expect(cue).toContainText("Hold ↓");
+  await expect(cue).toContainText("Tap Reverse");
 
-  let heldKey: "ArrowUp" | "ArrowDown" | null = null;
+  let selectedDirection: "forward" | "reverse" | "stop" = "stop";
   for (let step = 0; step < 900; step += 1) {
     const phaseText = await phase.textContent();
     if (
@@ -1204,16 +1252,15 @@ test("the live coaching cues complete the canonical back-in without contact", as
       Number(await wheel.getAttribute("data-guide-target-deg")),
     );
     const guideGear = await wheel.getAttribute("data-guide-gear");
-    const requestedKey =
+    const requestedDirection: "forward" | "reverse" | "stop" =
       guideGear === "forward"
-        ? "ArrowUp"
+        ? "forward"
         : guideGear === "reverse"
-          ? "ArrowDown"
-          : null;
-    if (requestedKey !== heldKey) {
-      if (heldKey) await page.keyboard.up(heldKey);
-      if (requestedKey) await page.keyboard.down(requestedKey);
-      heldKey = requestedKey;
+          ? "reverse"
+          : "stop";
+    if (requestedDirection !== selectedDirection) {
+      await selectDriveDirection(page, requestedDirection);
+      selectedDirection = requestedDirection;
     }
     await page.clock.runFor(240);
     expect(
@@ -1221,7 +1268,9 @@ test("the live coaching cues complete the canonical back-in without contact", as
       `unexpected incident while following cue: ${cueText}`,
     ).toBe(0);
   }
-  if (heldKey) await page.keyboard.up(heldKey);
+  if (selectedDirection !== "stop") {
+    await selectDriveDirection(page, "stop");
+  }
 
   await expect(phase).toHaveText("Placement ready");
   await expect(page.locator(".incident-banner")).toHaveCount(0);

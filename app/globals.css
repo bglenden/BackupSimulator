@@ -982,22 +982,67 @@ kbd {
   transition: transform 45ms linear;
 }
 
-.direct-drive-hint {
-  margin: 0 7px 3px;
-  padding-top: 4px;
+.touch-drive-controls {
+  margin: 3px 5px 1px;
+  padding-top: 5px;
   border-top: 1px solid rgba(94, 87, 73, 0.14);
-  color: var(--ink-soft);
-  font-size: 7px;
-  font-weight: 680;
-  line-height: 1.45;
-  text-align: center;
 }
 
-.direct-drive-hint kbd {
-  min-width: 16px;
-  min-height: 16px;
-  padding: 0 3px;
-  font-size: 7px;
+.drive-direction-buttons,
+.drive-speed-buttons {
+  display: grid;
+  gap: 3px;
+}
+
+.drive-direction-buttons {
+  grid-template-columns: 1fr 0.78fr 1fr;
+}
+
+.drive-speed-buttons {
+  margin-top: 3px;
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.touch-drive-controls button {
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 3px;
+  border: 1px solid #cfc7b9;
+  border-radius: 7px;
+  background: rgba(255, 253, 247, 0.88);
+  color: var(--ink-soft);
+  font-size: 8px;
+  font-weight: 820;
+  line-height: 1;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.touch-drive-controls button span {
+  margin-right: 2px;
+  font-size: 10px;
+}
+
+.touch-drive-controls button[aria-pressed="true"] {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: white;
+  box-shadow: 0 3px 8px rgba(45, 127, 137, 0.22);
+}
+
+.touch-drive-controls .drive-stop {
+  border-color: rgba(180, 75, 43, 0.5);
+  color: var(--rust);
+}
+
+.touch-drive-controls .drive-stop[aria-pressed="true"] {
+  border-color: var(--forest);
+  background: var(--forest);
+  color: white;
+}
+
+.drive-speed-buttons button {
+  min-height: 22px;
 }
 
 @keyframes guide-marker-pulse {
@@ -1821,7 +1866,7 @@ kbd {
   }
 
   .driving-wheel-overlay .steering-wheel-hitbox {
-    width: min(calc(100% - 16px), 132px);
+    width: min(calc(100% - 16px), 112px);
   }
 
   .driving-wheel-overlay .card-heading-row {
@@ -1844,8 +1889,19 @@ kbd {
     gap: 5px;
   }
 
-  .driving-wheel-overlay .direct-drive-hint {
-    display: none;
+  .driving-wheel-overlay .touch-drive-controls {
+    margin: 2px 2px 0;
+    padding-top: 3px;
+  }
+
+  .driving-wheel-overlay .touch-drive-controls button {
+    min-height: 30px;
+    padding-inline: 1px;
+    font-size: 7.5px;
+  }
+
+  .driving-wheel-overlay .drive-speed-buttons button {
+    min-height: 23px;
   }
 
   .simulator-card {

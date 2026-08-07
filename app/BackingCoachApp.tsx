@@ -177,7 +177,6 @@ const MAXIMUM_PARKED_HEADING_ERROR_DEG = 8;
 const SIMULATOR_VIEW = "backing" as const;
 const MAX_HISTORY = 20;
 const FAST_SPEED_MULTIPLIER = 2.8;
-const DOUBLE_TAP_WINDOW_MS = 380;
 const GUIDE_TARGET_TURNS_PER_SECOND = 0.12;
 const GUIDED_DEMO_STEERING_DEADBAND_DEG = 1.5;
 const GUIDED_DEMO_DRIVE_DEADBAND_DEG = 2;
@@ -1883,6 +1882,7 @@ export function BackingCoachApp() {
   const [wheelDeg, setWheelDeg] = useState(0);
   const [direction, setDirection] = useState<-1 | 0 | 1>(0);
   const [fastDriving, setFastDriving] = useState(false);
+  const [manualFastSelected, setManualFastSelected] = useState(false);
   const [lastDirection, setLastDirection] = useState<-1 | 1>(1);
   const [hasReversed, setHasReversed] = useState(false);
   const [rigState, setRigState] = useState<RigState>(() =>
@@ -1917,12 +1917,8 @@ export function BackingCoachApp() {
   const lastDirectionRef = useRef<-1 | 1>(1);
   const speedRef = useRef(0);
   const fastDrivingRef = useRef(false);
-  const lastDriveReleaseRef = useRef<{
-    direction: -1 | 1;
-    time: number;
-  } | null>(null);
+  const manualFastSelectedRef = useRef(false);
   const elapsedRef = useRef(0);
-  const keysRef = useRef(new Set<string>());
   const framesRef = useRef<AttemptFrame[]>([]);
   const lastFrameTimeRef = useRef(0);
   const maximumHitchAngleRef = useRef(0);
@@ -1950,9 +1946,7 @@ export function BackingCoachApp() {
   const guidedDemoHeldSteeringCodeRef = useRef<
     "ArrowLeft" | "ArrowRight" | null
   >(null);
-  const guidedDemoHeldDriveCodeRef = useRef<
-    "ArrowUp" | "ArrowDown" | null
-  >(null);
+  const guidedDemoDriveDirectionRef = useRef<-1 | 0 | 1>(0);
   const guidedDemoDriveFastRef = useRef(false);
   const guidedDemoControlStepRef = useRef<() => void>(() => undefined);
   const guidedDemoReleaseSteeringRef = useRef<() => void>(
@@ -2123,15 +2117,65 @@ export function BackingCoachApp() {
     ],
   );
 
+  const applyDriveMotion = useCallback(
+    (nextDirection: -1 | 0 | 1, useFastMotion: boolean) => {
+      directionRef.current = nextDirection;
+      setDirection(nextDirection);
+      if (nextDirection === 0) {
+        speedRef.current = 0;
+        fastDrivingRef.current = false;
+        setFastDriving(false);
+        return;
+      }
+      fastDrivingRef.current = useFastMotion;
+      setFastDriving(useFastMotion);
+      lastDirectionRef.current = nextDirection;
+      setLastDirection(nextDirection);
+      motionBeganRef.current = true;
+    },
+    [],
+  );
+
   const stopMotion = useCallback(() => {
-    keysRef.current.clear();
-    directionRef.current = 0;
-    speedRef.current = 0;
-    fastDrivingRef.current = false;
-    lastDriveReleaseRef.current = null;
-    setDirection(0);
-    setFastDriving(false);
-  }, []);
+    applyDriveMotion(0, false);
+  }, [applyDriveMotion]);
+
+  const selectManualDirection = useCallback(
+    (nextDirection: -1 | 1) => {
+      if (blockedRef.current || guidedDemoActiveRef.current) return;
+      if (directionRef.current === nextDirection) {
+        stopMotion();
+        setAnnouncement("Motion stopped.");
+        return;
+      }
+      applyDriveMotion(
+        nextDirection,
+        manualFastSelectedRef.current,
+      );
+      setAnnouncement(
+        `${nextDirection === 1 ? "Forward" : "Reverse"} ${manualFastSelectedRef.current ? "fast" : "creep"} selected. Tap Stop to halt the rig.`,
+      );
+    },
+    [applyDriveMotion, stopMotion],
+  );
+
+  const selectManualSpeed = useCallback(
+    (useFastMotion: boolean) => {
+      manualFastSelectedRef.current = useFastMotion;
+      setManualFastSelected(useFastMotion);
+      if (
+        directionRef.current !== 0 &&
+        !guidedDemoActiveRef.current &&
+        !blockedRef.current
+      ) {
+        applyDriveMotion(directionRef.current, useFastMotion);
+      }
+      setAnnouncement(
+        `${useFastMotion ? "Fast" : "Creep"} speed selected.`,
+      );
+    },
+    [applyDriveMotion],
+  );
 
   useEffect(() => {
     soundOnRef.current = soundOn;
@@ -2198,6 +2242,7 @@ export function BackingCoachApp() {
     smoothGuideWheelTargetDegRef.current = 0;
     steeringKeyDirectionRef.current = 0;
     guidedDemoHeldSteeringCodeRef.current = null;
+    guidedDemoDriveDirectionRef.current = 0;
     lastDirectionRef.current = 1;
     setLastDirection(1);
     elapsedRef.current = 0;
@@ -2353,96 +2398,12 @@ export function BackingCoachApp() {
   }, [difficulty, side, rigConfig, tutorialActive, restartAttempt]);
 
   useEffect(() => {
-    const updateDirectionFromKeys = () => {
-      if (blockedRef.current) {
-        stopMotion();
-        return 0;
-      }
-      const forward =
-        keysRef.current.has("ArrowUp") || keysRef.current.has("KeyW");
-      const reverse =
-        keysRef.current.has("ArrowDown") || keysRef.current.has("KeyS");
-      const next: -1 | 0 | 1 =
-        forward === reverse ? 0 : forward ? 1 : -1;
-      directionRef.current = next;
-      if (next === 0) {
-        speedRef.current = 0;
-        fastDrivingRef.current = false;
-        setFastDriving(false);
-      }
-      setDirection(next);
-      if (next !== 0) {
-        lastDirectionRef.current = next;
-        setLastDirection(next);
-        motionBeganRef.current = true;
-      }
-      return next;
-    };
-    const driveDirectionForCode = (code: string): -1 | 1 =>
-      code === "ArrowUp" || code === "KeyW" ? 1 : -1;
-    const isTyping = (target: EventTarget | null) => {
-      const element = target instanceof Element ? target : null;
-      return Boolean(
-        element?.closest("input, textarea, select, [contenteditable='true']"),
-      );
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) return;
-      if (
-        event.code === "ArrowUp" ||
-        event.code === "ArrowDown" ||
-        event.code === "KeyW" ||
-        event.code === "KeyS"
-      ) {
-        event.preventDefault();
-        if (guidedDemoActiveRef.current && event.isTrusted) return;
-        if (
-          !event.repeat &&
-          keysRef.current.size === 0
-        ) {
-          const requestedDirection = driveDirectionForCode(event.code);
-          const lastRelease = lastDriveReleaseRef.current;
-          const isFast =
-            lastRelease?.direction === requestedDirection &&
-            performance.now() - lastRelease.time <=
-              DOUBLE_TAP_WINDOW_MS;
-          fastDrivingRef.current = isFast;
-          setFastDriving(isFast);
-        }
-        keysRef.current.add(event.code);
-        updateDirectionFromKeys();
-      }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (
-        event.code === "ArrowUp" ||
-        event.code === "ArrowDown" ||
-        event.code === "KeyW" ||
-        event.code === "KeyS"
-      ) {
-        event.preventDefault();
-        if (guidedDemoActiveRef.current && event.isTrusted) return;
-        const releasedDirection = driveDirectionForCode(event.code);
-        keysRef.current.delete(event.code);
-        const next = updateDirectionFromKeys();
-        if (next === 0 && !blockedRef.current) {
-          lastDriveReleaseRef.current = {
-            direction: releasedDirection,
-            time: performance.now(),
-          };
-        }
-      }
-    };
     const onVisibility = () => {
       if (document.hidden) stopMotion();
     };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", stopMotion);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", stopMotion);
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -2522,8 +2483,8 @@ export function BackingCoachApp() {
                 availableTravelDeg,
               );
               if (availableTravelDeg <= maximumStepDeg) {
-                // A sparse animation frame can span the instant when a
-                // human releases the key. Dispatch that keyup through the
+                // A sparse animation frame can span the instant when the
+                // demo releases steering. Send that release through the
                 // steering control at the crossing instead of snapping the
                 // wheel to the guide target or overshooting it.
                 guidedDemoReleaseSteeringRef.current();
@@ -2544,7 +2505,7 @@ export function BackingCoachApp() {
 
         // A sparse frame may contain the instant when the wheel catches the
         // guide marker. Re-run the same UI controller after steering so it
-        // can press the drive key in this frame only if the final wheel
+        // can select motion in this frame only if the final wheel
         // position is inside the normal motion tolerance.
         guidedDemoControlStepRef.current();
 
@@ -3000,7 +2961,7 @@ export function BackingCoachApp() {
           ...rigStateRef.current.truckRearAxle,
         };
         setAnnouncement(
-          "Good grip. Center the wheel, then hold ↓ to back straight.",
+          "Good grip. Center the wheel, then tap Reverse to back straight.",
         );
       }
     },
@@ -3601,8 +3562,8 @@ export function BackingCoachApp() {
     if (tutorialActive) {
       return [
         "Grab the wheel at the bottom or top and trace a circle. Keep holding for multiple turns.",
-        "Center the wheel, then hold ↓. Releasing ↓ stops the rig.",
-        "Grip the bottom, turn the wheel, and hold ↓ to create trailer angle.",
+        "Center the wheel, then tap Reverse. Tap Stop to halt the rig.",
+        "Grip the bottom, turn the wheel, and tap Reverse to create trailer angle.",
         "Grip the top and chase the trailer until the hitch angle returns near zero.",
       ][tutorialStep] ?? "Tutorial complete.";
     }
@@ -3620,13 +3581,13 @@ export function BackingCoachApp() {
         wheelTurns < 0.06
           ? "centre the wheel"
           : `turn the wheel ${recoveryControl.steeringWheelDeg > 0 ? "left" : "right"} to ${wheelTurns.toFixed(1)} turns`;
-      return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then hold ${recoveryControl.gear === "forward" ? "↑" : "↓"}. Release when the next step appears.`;
+      return `Step ${recoveryControlIndex + 1} of ${recoveryPlan.controls.length}: ${wheelInstruction}, then tap ${recoveryControl.gear === "forward" ? "Forward" : "Reverse"}. Tap Stop when the next step appears.`;
     }
     if (readyToFinish) {
       return "The entire trailer is on the pad and its rear is at the target. Finish the attempt.";
     }
     if (placementIsReady) {
-      return "The entire trailer is on the pad and its rear is at the target. Release ↓ and stop here.";
+      return "The entire trailer is on the pad and its rear is at the target. Tap Stop here.";
     }
     if (hasReversed && maneuverGuideSample) {
       const targetTurns = Math.abs(guideWheelTargetDeg / 360);
@@ -3638,9 +3599,9 @@ export function BackingCoachApp() {
         return `Stop and ${wheelInstruction}. Keep the rig still until the guide marker settles.`;
       }
       if (guideGear === "forward") {
-        return `${wheelInstruction}, then hold ↑ for the planned pull-forward. Release when the coach asks for the next steering position.`;
+        return `${wheelInstruction}, then tap Forward for the planned pull-forward. Tap Stop when the coach asks for the next steering position.`;
       }
-      return `${wheelInstruction}, then hold ↓ and keep the trailer rear in the coach corridor.`;
+      return `${wheelInstruction}, then tap Reverse and keep the trailer rear in the coach corridor.`;
     }
     if (!hasReversed) {
       if (setupReached) {
@@ -3651,7 +3612,7 @@ export function BackingCoachApp() {
         ) {
           return `Setup looks good. Stop and turn the wheel ${guideWheelTargetDeg > 0 ? "left" : "right"} to ${targetTurns.toFixed(2)} turns before reversing.`;
         }
-        return "Setup looks good. Hold ↓ to begin the planned back-in.";
+        return "Setup looks good. Tap Reverse to begin the planned back-in.";
       }
       if (Math.abs(setupGuideWheelDeg) < 20) {
         return "Go slowly past the entrance with the wheel centred. The dashed line follows the trailer rear.";
@@ -3692,7 +3653,7 @@ export function BackingCoachApp() {
     (
       target: Window | HTMLElement,
       type: "keydown" | "keyup",
-      code: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight",
+      code: "ArrowLeft" | "ArrowRight",
     ) => {
       target.dispatchEvent(
         new KeyboardEvent(type, {
@@ -3706,36 +3667,26 @@ export function BackingCoachApp() {
     [],
   );
 
-  const setGuidedDemoDriveCode = useCallback(
+  const setGuidedDemoDriveDirection = useCallback(
     (
-      nextCode: "ArrowUp" | "ArrowDown" | null,
+      nextDirection: -1 | 0 | 1,
       useFastMotion = guidedDemoFast,
     ) => {
-      const currentCode = guidedDemoHeldDriveCodeRef.current;
+      const currentDirection =
+        guidedDemoDriveDirectionRef.current;
       if (
-        currentCode === nextCode &&
+        currentDirection === nextDirection &&
         guidedDemoDriveFastRef.current ===
-          (nextCode !== null && useFastMotion)
+          (nextDirection !== 0 && useFastMotion)
       ) {
         return;
       }
-      if (currentCode) {
-        dispatchGuidedDemoKey(document.body, "keyup", currentCode);
-      }
-      guidedDemoHeldDriveCodeRef.current = nextCode;
+      guidedDemoDriveDirectionRef.current = nextDirection;
       guidedDemoDriveFastRef.current =
-        nextCode !== null && useFastMotion;
-      if (nextCode) {
-        if (useFastMotion) {
-          // Exercise the same double-tap gesture that enables fast motion for
-          // a human driver, then leave the second press held.
-          dispatchGuidedDemoKey(document.body, "keydown", nextCode);
-          dispatchGuidedDemoKey(document.body, "keyup", nextCode);
-        }
-        dispatchGuidedDemoKey(document.body, "keydown", nextCode);
-      }
+        nextDirection !== 0 && useFastMotion;
+      applyDriveMotion(nextDirection, useFastMotion);
     },
-    [dispatchGuidedDemoKey, guidedDemoFast],
+    [applyDriveMotion, guidedDemoFast],
   );
 
   const setGuidedDemoSteeringCode = useCallback(
@@ -3768,11 +3719,11 @@ export function BackingCoachApp() {
     (message?: string) => {
       guidedDemoActiveRef.current = false;
       setGuidedDemoSteeringCode(null);
-      setGuidedDemoDriveCode(null);
+      setGuidedDemoDriveDirection(0);
       setGuidedDemoActive(false);
       if (message) setAnnouncement(message);
     },
-    [setGuidedDemoDriveCode, setGuidedDemoSteeringCode],
+    [setGuidedDemoDriveDirection, setGuidedDemoSteeringCode],
   );
 
   const startGuidedDemo = useCallback(() => {
@@ -3848,27 +3799,30 @@ export function BackingCoachApp() {
           : "ArrowRight";
     setGuidedDemoSteeringCode(nextSteeringCode);
 
-    const nextDriveCode =
+    const nextDriveDirection: -1 | 0 | 1 =
       Math.abs(steeringErrorDeg) >
         GUIDED_DEMO_DRIVE_DEADBAND_DEG ||
       Math.abs(guideTargetLagDeg) >
         GUIDED_DEMO_DRIVE_DEADBAND_DEG
-        ? null
+        ? 0
         : guidance.gear === "forward"
-          ? "ArrowUp"
+          ? 1
           : guidance.gear === "reverse"
-            ? "ArrowDown"
-            : null;
+            ? -1
+            : 0;
     const canUseFastMotion =
       guidedDemoFast &&
       Math.abs(steeringErrorDeg) <=
         GUIDED_DEMO_DRIVE_DEADBAND_DEG &&
       Math.abs(guideTargetLagDeg) <=
         GUIDED_DEMO_DRIVE_DEADBAND_DEG;
-    setGuidedDemoDriveCode(nextDriveCode, canUseFastMotion);
+    setGuidedDemoDriveDirection(
+      nextDriveDirection,
+      canUseFastMotion,
+    );
   }, [
     guidedDemoFast,
-    setGuidedDemoDriveCode,
+    setGuidedDemoDriveDirection,
     setGuidedDemoSteeringCode,
     stopGuidedDemo,
   ]);
@@ -3888,12 +3842,12 @@ export function BackingCoachApp() {
       guidedDemoControlStepRef.current = () => undefined;
       guidedDemoReleaseSteeringRef.current = () => undefined;
       setGuidedDemoSteeringCode(null);
-      setGuidedDemoDriveCode(null);
+      setGuidedDemoDriveDirection(0);
     };
   }, [
     guidedDemoActive,
     runGuidedDemoControlStep,
-    setGuidedDemoDriveCode,
+    setGuidedDemoDriveDirection,
     setGuidedDemoSteeringCode,
   ]);
 
@@ -3938,6 +3892,14 @@ export function BackingCoachApp() {
       data-ready={settingsLoaded && historyLoaded ? "true" : "false"}
       data-guided-demo-active={guidedDemoActive ? "true" : "false"}
       data-guide-gear={guideGear ?? "none"}
+      data-drive-direction={
+        direction === 1
+          ? "forward"
+          : direction === -1
+            ? "reverse"
+            : "stopped"
+      }
+      data-drive-speed={fastDriving ? "fast" : "creep"}
       data-placement-error-m={rearTargetErrorM.toFixed(3)}
       data-rear-clearance-m={rearClearanceM.toFixed(3)}
       data-trailer-envelope-inside-pad={
@@ -4340,11 +4302,109 @@ export function BackingCoachApp() {
                   </strong>
                 </span>
               </div>
-              <p className="direct-drive-hint">
-                Hold <kbd>↑</kbd>/<kbd>↓</kbd> to move · Double-tap and hold
-                for fast · <kbd>W</kbd>/<kbd>S</kbd> also work · Release to
-                stop
-              </p>
+              <div
+                className="touch-drive-controls"
+                aria-label="Drive controls"
+              >
+                <div
+                  className="drive-direction-buttons"
+                  role="group"
+                  aria-label="Drive direction"
+                >
+                  <button
+                    type="button"
+                    aria-label="Drive forward"
+                    aria-pressed={direction === 1}
+                    disabled={
+                      guidedDemoActive ||
+                      Boolean(activePanel) ||
+                      Boolean(incident) ||
+                      replaying ||
+                      attemptCompleted
+                    }
+                    onClick={() => selectManualDirection(1)}
+                  >
+                    <span aria-hidden="true">↑</span>
+                    Forward
+                  </button>
+                  <button
+                    className="drive-stop"
+                    type="button"
+                    aria-label="Stop driving"
+                    aria-pressed={direction === 0}
+                    disabled={
+                      guidedDemoActive ||
+                      Boolean(activePanel) ||
+                      replaying ||
+                      attemptCompleted
+                    }
+                    onClick={() => {
+                      stopMotion();
+                      setAnnouncement("Motion stopped.");
+                    }}
+                  >
+                    Stop
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Drive reverse"
+                    aria-pressed={direction === -1}
+                    disabled={
+                      guidedDemoActive ||
+                      Boolean(activePanel) ||
+                      Boolean(incident) ||
+                      replaying ||
+                      attemptCompleted
+                    }
+                    onClick={() => selectManualDirection(-1)}
+                  >
+                    <span aria-hidden="true">↓</span>
+                    Reverse
+                  </button>
+                </div>
+                <div
+                  className="drive-speed-buttons"
+                  role="group"
+                  aria-label="Drive speed"
+                >
+                  <button
+                    type="button"
+                    aria-label="Creep speed"
+                    aria-pressed={
+                      guidedDemoActive
+                        ? !guidedDemoFast
+                        : !manualFastSelected
+                    }
+                    disabled={
+                      guidedDemoActive ||
+                      Boolean(activePanel) ||
+                      replaying ||
+                      attemptCompleted
+                    }
+                    onClick={() => selectManualSpeed(false)}
+                  >
+                    Creep
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Fast speed"
+                    aria-pressed={
+                      guidedDemoActive
+                        ? guidedDemoFast
+                        : manualFastSelected
+                    }
+                    disabled={
+                      guidedDemoActive ||
+                      Boolean(activePanel) ||
+                      replaying ||
+                      attemptCompleted
+                    }
+                    onClick={() => selectManualSpeed(true)}
+                  >
+                    Fast
+                  </button>
+                </div>
+              </div>
             </section>
             <div className="canvas-legend" aria-hidden="true">
               <span><i className="legend-line ghost" /> Coach rear</span>
