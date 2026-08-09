@@ -26,10 +26,7 @@ const {
   EXPEDITION_2_2021,
   F150_2017_SUPERCAB_145,
   advanceRig,
-  buildCampsiteBackingGuide,
-  buildCampsiteCoachingGuide,
   computePoseError,
-  computeTrailerPlacementError,
   createRigState,
   degreesToRadians,
   distanceBetweenPolygons,
@@ -40,7 +37,6 @@ const {
   getRigBodyPolygons,
   getRigCollisions,
   getTrailerAxlePoint,
-  getTrailerPose,
   getTrailerRearCenterPoint,
   inchesToMetres,
   localPointToWorld,
@@ -109,198 +105,6 @@ test("moves an aligned rig straight forward and reverse while preserving constra
     Math.hypot(hitch.x - trailerAxle.x, hitch.y - trailerAxle.y),
     DEFAULT_RIG_CONFIG.trailer.hitchToAxleM,
   );
-});
-
-test("builds a gradual, kinematically feasible scoop and back-in guide", () => {
-  const start = createRigState({ x: 10, y: 14 }, 0, 0);
-  const target = {
-    position: { x: 23.5, y: 24.9 },
-    headingRad: -Math.PI / 2,
-  };
-  const guide = buildCampsiteCoachingGuide(start, 1);
-  const setupTrailerHeadingDeg =
-    guide.setupState.trailerHeadingRad * (180 / Math.PI);
-  const finalError = computeTrailerPlacementError(guide.endState, target);
-
-  assert.ok(guide.setupRearPath.length > 100);
-  assert.ok(guide.backingRearPath.length > 100);
-  assert.equal(
-    guide.setupTruckRearAxlePath.length,
-    guide.setupStates.length,
-  );
-  assert.ok(
-    Math.max(...guide.setupTruckRearAxlePath.map((point) => point.y)) -
-      Math.min(...guide.setupTruckRearAxlePath.map((point) => point.y)) >
-      1.5,
-    "the forward guide should expose the truck scoop that the trailer-rear trace visually understates",
-  );
-  assert.equal(
-    guide.setupSteeringWheelDeg.length,
-    guide.setupStates.length,
-  );
-  assert.ok(
-    Math.min(...guide.setupSteeringWheelDeg) < -250 &&
-      Math.max(...guide.setupSteeringWheelDeg) > 300,
-    "the setup guide should expose both halves of the forward steering scoop",
-  );
-  assert.ok(
-    Math.min(...guide.setupRearPath.map((point) => point.y)) < 13.7,
-    "the setup should visibly scoop away from the driver-side campsite",
-  );
-  assert.ok(
-    setupTrailerHeadingDeg < -12 && setupTrailerHeadingDeg > -20,
-    "the scoop should pre-angle the trailer toward the entrance",
-  );
-  assert.ok(
-    finalError.distanceM < 0.08,
-    `expected final distance under 0.08 m, received ${finalError.distanceM} at ${JSON.stringify(getTrailerPose(guide.endState))}; setup ${JSON.stringify(guide.setupState)}; steering ${Math.min(...guide.backingSteeringWheelDeg)}..${Math.max(...guide.backingSteeringWheelDeg)}; articulation ${getArticulationAngleRad(guide.endState) * (180 / Math.PI)}°`,
-  );
-  assert.ok(
-    Math.abs(finalError.headingRad) < degreesToRadians(1),
-    `expected final heading under 1°, received ${finalError.headingRad * (180 / Math.PI)}°`,
-  );
-  closeTo(
-    getTrailerRearCenterPoint(guide.endState).x,
-    target.position.x,
-    0.03,
-  );
-  assert.ok(
-    guide.maximumAbsArticulationRad <
-      degreesToRadians(DEFAULT_RIG_CONFIG.articulation.warningAngleDeg - 10),
-    "the coaching guide should remain well below the warning angle",
-  );
-  assert.ok(
-    Math.abs(getArticulationAngleRad(guide.endState)) <
-      degreesToRadians(2),
-    "the guide should finish with truck and trailer nearly aligned",
-  );
-
-  const passengerGuide = buildCampsiteCoachingGuide(start, -1);
-  assert.ok(
-    passengerGuide.setupState.trailerHeadingRad > 0,
-    "the passenger-side setup should mirror the trailer angle",
-  );
-  assert.ok(
-    Math.abs(
-      getTrailerPose(passengerGuide.endState).position.x -
-        getTrailerPose(guide.endState).position.x,
-    ) < 1e-8,
-  );
-  closeTo(
-    getTrailerRearCenterPoint(passengerGuide.endState).x,
-    target.position.x,
-    0.03,
-  );
-
-  const learnObstacles = [
-    {
-      id: "entry-tree-west",
-      kind: "circle",
-      center: { x: 20.23, y: 18.55 },
-      radiusM: 0.34,
-    },
-    {
-      id: "entry-tree-east",
-      kind: "circle",
-      center: { x: 26.77, y: 18.55 },
-      radiusM: 0.34,
-    },
-    {
-      id: "utility-post",
-      kind: "circle",
-      center: { x: 26.63, y: 26.95 },
-      radiusM: 0.2,
-    },
-  ];
-  for (const state of [...guide.setupStates, ...guide.backingStates]) {
-    assert.equal(getRigCollisions(state, learnObstacles).length, 0);
-    assert.equal(rigSelfIntersects(state), false);
-  }
-
-  const perturbedSetup = {
-    truckRearAxle: {
-      x: guide.setupState.truckRearAxle.x + 0.12,
-      y: guide.setupState.truckRearAxle.y - 0.08,
-    },
-    truckHeadingRad:
-      guide.setupState.truckHeadingRad + degreesToRadians(1.5),
-    trailerHeadingRad:
-      guide.setupState.trailerHeadingRad - degreesToRadians(1),
-  };
-  const perturbedBacking = buildCampsiteBackingGuide(perturbedSetup, 1);
-  assert.ok(
-    perturbedBacking.maximumAbsArticulationRad < degreesToRadians(35),
-    "closed-loop guide generation should tolerate a slightly imperfect setup",
-  );
-  for (const state of perturbedBacking.states) {
-    assert.equal(rigSelfIntersects(state), false);
-  }
-});
-
-test("coaching paths respect a realistic steering-wheel turn rate", () => {
-  const guide = buildCampsiteCoachingGuide(
-    createRigState({ x: 10, y: 14 }, 0, 0),
-    1,
-    DEFAULT_RIG_CONFIG,
-  );
-  const maximumSetupDeltaDeg = Math.max(
-    ...guide.setupSteeringWheelDeg.slice(1).map((command, index) =>
-      Math.abs(command - guide.setupSteeringWheelDeg[index]),
-    ),
-  );
-  const maximumBackingDeltaDeg = Math.max(
-    ...guide.backingSteeringWheelDeg.slice(1).map((command, index) =>
-      Math.abs(command - guide.backingSteeringWheelDeg[index]),
-    ),
-  );
-
-  // Setup samples are at most 0.16 seconds apart; backing samples are 0.12
-  // seconds apart. At 0.25 turns/second those permit 14.4° and 10.8° changes.
-  assert.ok(maximumSetupDeltaDeg <= 14.4 + 1e-9);
-  assert.ok(maximumBackingDeltaDeg <= 10.8 + 1e-9);
-  closeTo(guide.backingSteeringWheelDeg[0], 0);
-});
-
-test("the slow canonical guide clears every campsite difficulty", () => {
-  const guide = buildCampsiteCoachingGuide(
-    createRigState({ x: 10, y: 14 }, 0, 0),
-    1,
-  );
-  const obstaclesByDifficulty = {
-    learn: [
-      { id: "west", kind: "circle", center: { x: 20.23, y: 18.55 }, radiusM: 0.34 },
-      { id: "east", kind: "circle", center: { x: 26.77, y: 18.55 }, radiusM: 0.34 },
-      { id: "post", kind: "circle", center: { x: 26.63, y: 26.95 }, radiusM: 0.2 },
-    ],
-    practice: [
-      { id: "west", kind: "circle", center: { x: 20.6, y: 17.9 }, radiusM: 0.46 },
-      { id: "east", kind: "circle", center: { x: 26.4, y: 17.9 }, radiusM: 0.46 },
-      { id: "post", kind: "circle", center: { x: 26.18, y: 26.3 }, radiusM: 0.29 },
-    ],
-    challenge: [
-      { id: "west", kind: "circle", center: { x: 20.675, y: 17.55 }, radiusM: 0.56 },
-      { id: "east", kind: "circle", center: { x: 26.325, y: 17.55 }, radiusM: 0.56 },
-      { id: "post", kind: "circle", center: { x: 25.805, y: 25.95 }, radiusM: 0.29 },
-    ],
-  };
-  const states = [...guide.setupStates, ...guide.backingStates];
-  for (const [difficulty, obstacles] of Object.entries(
-    obstaclesByDifficulty,
-  )) {
-    const clearance = Math.min(
-      ...states.map((state) =>
-        getMinimumRigClearanceM(
-          state,
-          obstacles,
-          DEFAULT_RIG_CONFIG,
-        ),
-      ),
-    );
-    assert.ok(
-      clearance > 0.05,
-      `${difficulty} guide should retain positive clearance, received ${clearance}`,
-    );
-  }
 });
 
 test("curved backing evolves truck and trailer articulation deterministically", () => {

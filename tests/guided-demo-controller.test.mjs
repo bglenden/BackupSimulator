@@ -18,10 +18,7 @@ const controller = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
-const {
-  computeGuidedDemoControl,
-  computeGuidedDemoSteeringTarget,
-} = controller;
+const { computeGuidedDemoControl } = controller;
 
 test("keeps moving in the requested gear while steering catches up", () => {
   const control = computeGuidedDemoControl({
@@ -94,60 +91,4 @@ test("a planned stop preserves the previous moving gear for the following transi
 
   assert.equal(control.driveDirection, 0);
   assert.equal(control.nextMovingGear, "forward");
-});
-
-test("filters alternating reactive corrections without steering-target hunting", () => {
-  let state = {
-    filteredCorrectionDeg: 0,
-    appliedCorrectionDeg: 0,
-  };
-  const targets = [];
-  for (let index = 0; index < 24; index += 1) {
-    const result = computeGuidedDemoSteeringTarget(
-      {
-        plannedWheelDeg: 0,
-        reactiveWheelDeg: index % 2 === 0 ? 30 : 0,
-        demoActive: true,
-      },
-      state,
-    );
-    state = result.state;
-    targets.push(result.targetWheelDeg);
-  }
-  const directions = targets
-    .slice(1)
-    .map((target, index) => Math.sign(target - targets[index]))
-    .filter((direction) => direction !== 0);
-  const reversals = directions
-    .slice(1)
-    .filter(
-      (direction, index) => direction !== directions[index],
-    );
-
-  assert.equal(reversals.length, 0);
-});
-
-test("admits a sustained feedback correction instead of remaining open loop", () => {
-  let state = {
-    filteredCorrectionDeg: 0,
-    appliedCorrectionDeg: 0,
-  };
-  let targetWheelDeg = 0;
-  for (let index = 0; index < 12; index += 1) {
-    const result = computeGuidedDemoSteeringTarget(
-      {
-        plannedWheelDeg: 18,
-        reactiveWheelDeg: 108,
-        demoActive: true,
-      },
-      state,
-    );
-    state = result.state;
-    targetWheelDeg = result.targetWheelDeg;
-  }
-
-  assert.ok(
-    targetWheelDeg >= 58,
-    `sustained path error should add a material correction, received ${targetWheelDeg}°`,
-  );
 });

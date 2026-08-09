@@ -93,9 +93,7 @@ export interface ManeuverCertificate {
   readonly steeringSlewLimitDegPerSecond: number;
 }
 
-/** Kept as a source-compatible name for callers written against early v1. */
-export type RobustnessCertificate = ManeuverCertificate;
-
+/** A fully validated maneuver plus the certificate produced by the planner. */
 export interface CampsiteManeuver {
   readonly samples: readonly ManeuverSample[];
   readonly segments: readonly ManeuverSegment[];
@@ -1651,7 +1649,7 @@ function choosePlan(
   best = evaluatePlan(request, best.plan, 0.08);
   let chart = buildHandoffChart(request, best.plan);
   if (!chart) return best;
-  let steps = chart.parameters.map((_, index) =>
+  let steps: number[] = chart.parameters.map((_, index) =>
     index === 0 || index === CONTROL_POINT_COUNT ? 0.9 : 0.08,
   );
   for (let round = 0; round < 6; round += 1) {

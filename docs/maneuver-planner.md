@@ -98,18 +98,35 @@ driving and guided recovery remain available.
 The browser coach follows the same integrated samples that produced the
 certificate:
 
-- stopped steering transitions advance sequentially with a keyboard/mouse
-  tolerance, so discrete wheel input cannot trap the guide between samples;
+- stopped steering transitions advance sequentially with a direct-wheel
+  tolerance, so the guide cannot become trapped between samples;
 - after reverse begins, sample progress is parameterized by actual rear-axle
   distance, the same arc-length coordinate used by the planner;
 - live creep is capped below the certified sample speed when steering slew is
   limiting;
-- a short-horizon model prediction tries nearby wheel corrections against
-  `advanceRig` and adds the best correction to the feed-forward wheel target.
+- a short-horizon model prediction evaluates the exact rig dynamics, measures
+  local steering sensitivity with a central finite difference, and applies a
+  bounded least-squares correction to the feed-forward wheel target.
 
 That last feedback step matters because trailer reverse dynamics amplify small
-human steering errors. It keeps the displayed wheel cue tied to the *current*
-rig state while the coach path remains the certified trailer-rear trajectory.
+human steering errors. Unlike the former discrete offset search, the correction
+is continuous: nearby rig states produce nearby wheel targets rather than
+jumping among a small set of commands. It keeps the displayed wheel cue tied to
+the *current* rig state while the coach path remains the certified trailer-rear
+trajectory.
+
+## Runtime ownership
+
+`createBackingSession` is the authoritative runtime boundary for direct and
+demo driving. Both paths dispatch the same typed commands. The session owns the
+physical steering-wheel slew, speed slew, rig integration, contact and critical
+articulation checks, pull-up counting, attempt metrics, rewind, and the bounded
+trace. React publishes immutable snapshots for the interface; the canvas
+renderer consumes one scene value and does not mutate simulation state.
+
+The validated `CampsiteManeuverResult` is passed directly to guidance and
+rendering. There is no second coaching-path representation, no success-shaped
+empty path on planner failure, and no canonical-ghost fallback.
 
 The v1 training levels share one fixed 7.4 m road. They vary pad width,
 obstacle clearance, and scoring tolerance; they do not silently substitute a

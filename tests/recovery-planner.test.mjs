@@ -40,11 +40,7 @@ const {
   getRigCollisions,
   getTrailerPose,
 } = model;
-const {
-  buildCanonicalGhost,
-  planRecovery,
-  validateRecoveryPlan,
-} = planner;
+const { planRecovery, validateRecoveryPlan } = planner;
 
 function assertSuccessful(result) {
   assert.equal(
@@ -280,40 +276,4 @@ test("rejects new critical articulation and can forbid unsafe starts", () => {
   });
   assert.equal(forbidden.ok, false);
   assert.equal(forbidden.reason, "unsafe-start");
-});
-
-test("builds and validates a continuous canonical ghost through setup", () => {
-  const start = createRigState();
-  const setup = advanceRig(
-    start,
-    { steeringWheelDeg: 0, speedMps: 0.8 },
-    2.5,
-  );
-  const finalState = advanceRig(
-    setup,
-    { steeringWheelDeg: 0, speedMps: -0.8 },
-    5,
-  );
-  const target = getTrailerPose(finalState);
-  const result = buildCanonicalGhost(start, setup, target, {
-    maxMilliseconds: 1_000,
-    maxNodes: 10_000,
-  });
-
-  assert.equal(
-    result.ok,
-    true,
-    result.ok ? undefined : `${result.stage}: ${result.failure.message}`,
-  );
-  if (!result.ok) return;
-  assert.ok(result.setupSampleIndex > 0);
-  assert.ok(result.setupSampleIndex < result.ghost.samples.length - 1);
-  assert.ok(result.ghost.stats.gearChanges >= 1);
-  assert.equal(result.ghost.controls[0].gear, "forward");
-  assert.equal(result.ghost.controls.at(-1).gear, "reverse");
-  assert.equal(result.validation.valid, true);
-  assert.equal(
-    getRigCollisions(result.ghost.endState, []).length,
-    0,
-  );
 });

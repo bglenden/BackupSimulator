@@ -34,6 +34,35 @@ async function selectDriveSpeed(
     .click();
 }
 
+async function setSteeringWheel(page: Page, targetDeg: number) {
+  await page
+    .getByRole("button", { name: "Centre steering wheel" })
+    .click({ force: true });
+  if (Math.abs(targetDeg) < 0.5) return;
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const box = await wheel.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) return;
+  const centreX = box.x + box.width / 2;
+  const centreY = box.y + box.height / 2;
+  const radius = box.width * 0.38;
+  // Pointer samples only need to remain below the wheel's ±180° wrap seam.
+  // Four samples cover full lock; matching the old 12° keyboard increments
+  // made clock-controlled maneuver tests spend most of their time in I/O.
+  const steps = Math.max(1, Math.ceil(Math.abs(targetDeg) / 150));
+  await page.mouse.move(centreX, centreY + radius);
+  await page.mouse.down();
+  for (let step = 1; step <= steps; step += 1) {
+    const angle =
+      Math.PI / 2 - (targetDeg * Math.PI * step) / (180 * steps);
+    await page.mouse.move(
+      centreX + Math.cos(angle) * radius,
+      centreY + Math.sin(angle) * radius,
+    );
+  }
+  await page.mouse.up();
+}
+
 async function installBatchedAnimationFrames(
   page: Page,
   frameDurationMs: number,
@@ -552,13 +581,10 @@ test("guided mode marks the target steering position without the old grip box", 
 test("the steering panel shows the current road-wheel angle", async ({
   page,
 }) => {
-  const wheel = page.getByRole("slider", { name: "Steering wheel" });
   const roadWheels = page.getByRole("img", { name: /Road wheels/ });
 
   await expect(roadWheels).toHaveAttribute("data-direction", "straight");
-  await wheel.focus();
-  await page.keyboard.press("ArrowLeft");
-  await page.keyboard.press("ArrowLeft");
+  await setSteeringWheel(page, 24);
   await expect(roadWheels).toHaveAttribute("data-direction", "left");
   await expect(roadWheels).toContainText("1.4° left");
   await expect(
@@ -586,26 +612,7 @@ test("stationary steering input does not move the guide target", async ({
     const targetDeg = Number(
       await wheel.getAttribute("data-guide-target-deg"),
     );
-    await wheel.evaluate((element, requestedDeg) => {
-      element.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Home",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      const key = requestedDeg >= 0 ? "ArrowLeft" : "ArrowRight";
-      const count = Math.round(Math.abs(requestedDeg) / 12);
-      for (let step = 0; step < count; step += 1) {
-        element.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    }, targetDeg);
+    await setSteeringWheel(page, targetDeg);
   };
 
   const initialTargetBeforeMotion = await wheel.getAttribute(
@@ -924,21 +931,6 @@ test("fast guided demo completes in the embedded viewport without contact", asyn
     "aria-label",
     /passenger side campsite/i,
   );
-  await page.evaluate(() => {
-    const demoWindow = window as typeof window & {
-      __guidedDemoSteeringKeyUps?: string[];
-    };
-    demoWindow.__guidedDemoSteeringKeyUps = [];
-    window.addEventListener("keyup", (event) => {
-      if (
-        !event.isTrusted &&
-        (event.code === "ArrowLeft" ||
-          event.code === "ArrowRight")
-      ) {
-        demoWindow.__guidedDemoSteeringKeyUps?.push(event.code);
-      }
-    });
-  });
   await page
     .getByRole("button", { name: "Watch guided demo" })
     .click();
@@ -970,18 +962,6 @@ test("fast guided demo completes in the embedded viewport without contact", asyn
     .split(":")
     .map(Number);
   expect(minutes * 60 + seconds).toBeLessThanOrEqual(75);
-  expect(
-    await page.evaluate(
-      () =>
-        (
-          window as typeof window & {
-            __guidedDemoSteeringKeyUps?: string[];
-          }
-        ).__guidedDemoSteeringKeyUps ?? [],
-    ),
-  ).toEqual(
-    expect.arrayContaining(["ArrowLeft", "ArrowRight"]),
-  );
 });
 
 test("the maximum guided steering rate is configurable", async ({ page }) => {
@@ -1003,7 +983,7 @@ test("the maximum guided steering rate is configurable", async ({ page }) => {
   ).toHaveValue("0.3");
 });
 
-test("the previous automatic steering rate migrates to the slower default", async ({
+test("obsolete settings reset to the current defaults", async ({
   page,
 }) => {
   await page.evaluate(() => {
@@ -1025,7 +1005,7 @@ test("the previous automatic steering rate migrates to the slower default", asyn
   ).toHaveValue("0.25");
 });
 
-test("the steering wheel supports direct mouse input and keyboard centering", async ({
+test("the steering wheel supports direct mouse input and explicit centering", async ({
   page,
 }) => {
   const wheel = page.getByRole("slider", { name: "Steering wheel" });
@@ -1057,7 +1037,9 @@ test("one uninterrupted circular mouse drag reaches both multi-turn steering loc
   const centreY = box.y + box.height / 2;
   const radius = box.width * 0.38;
   for (const direction of [-1, 1]) {
-    await wheel.press("Home");
+    await page
+      .getByRole("button", { name: "Centre steering wheel" })
+      .click();
     await page.mouse.move(centreX, centreY + radius);
     await page.mouse.down();
     for (let step = 1; step <= 54; step += 1) {
@@ -1118,26 +1100,7 @@ test("a guided recovery can move away from contact without reopening the inciden
   const phase = page.locator(".simulator-status .eyebrow");
   const cue = page.locator(".simulator-status .status-copy");
   const setWheelTo = async (targetDeg: number) => {
-    await wheel.evaluate((element, requestedDeg) => {
-      element.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Home",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      const key = requestedDeg >= 0 ? "ArrowLeft" : "ArrowRight";
-      const count = Math.round(Math.abs(requestedDeg) / 12);
-      for (let index = 0; index < count; index += 1) {
-        element.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    }, targetDeg);
+    await setSteeringWheel(page, targetDeg);
   };
   const followGuideForStep = async (durationMs = 120) => {
     await setWheelTo(
@@ -1265,26 +1228,7 @@ test("the live coaching cues complete the canonical back-in without contact", as
   const cue = page.locator(".simulator-status .status-copy");
   const phase = page.locator(".simulator-status .eyebrow");
   const setWheelTo = async (targetDeg: number) => {
-    await wheel.evaluate((element, requestedDeg) => {
-      element.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Home",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      const key = requestedDeg >= 0 ? "ArrowLeft" : "ArrowRight";
-      const count = Math.round(Math.abs(requestedDeg) / 12);
-      for (let index = 0; index < count; index += 1) {
-        element.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    }, targetDeg);
+    await setSteeringWheel(page, targetDeg);
   };
   await selectDriveDirection(page, "forward");
   for (let step = 0; step < 500; step += 1) {

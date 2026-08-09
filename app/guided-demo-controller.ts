@@ -22,32 +22,12 @@ export interface GuidedDemoControl {
   waitingForGearTransition: boolean;
 }
 
-export interface GuidedDemoSteeringTargetInput {
-  plannedWheelDeg: number;
-  reactiveWheelDeg: number;
-  demoActive: boolean;
-}
-
-export interface GuidedDemoSteeringTargetState {
-  filteredCorrectionDeg: number;
-  appliedCorrectionDeg: number;
-}
-
-export interface GuidedDemoSteeringTarget {
-  targetWheelDeg: number;
-  state: GuidedDemoSteeringTargetState;
-}
-
 const STEERING_DEADBAND_DEG = 1.5;
 const FAST_TRACKING_ERROR_DEG = 24;
 const GEAR_TRANSITION_ALIGNMENT_DEG = 2;
 const FULL_SPEED_TRACKING_ERROR_DEG = 8;
 const MINIMUM_SPEED_TRACKING_ERROR_DEG = 90;
 const MINIMUM_MOVING_SPEED_SCALE = 0.25;
-const REACTIVE_CORRECTION_LIMIT_DEG = 90;
-const REACTIVE_CORRECTION_FILTER_WEIGHT = 0.3;
-const REACTIVE_CORRECTION_HYSTERESIS_DEG = 15;
-const REACTIVE_CORRECTION_STEP_DEG = 10;
 
 export function computeGuidedDemoControl(
   input: GuidedDemoControlInput,
@@ -117,54 +97,5 @@ export function computeGuidedDemoControl(
     speedScale,
     nextMovingGear,
     waitingForGearTransition,
-  };
-}
-
-export function computeGuidedDemoSteeringTarget(
-  input: GuidedDemoSteeringTargetInput,
-  previousState: GuidedDemoSteeringTargetState,
-): GuidedDemoSteeringTarget {
-  if (!input.demoActive) {
-    return {
-      targetWheelDeg: input.reactiveWheelDeg,
-      state: previousState,
-    };
-  }
-
-  const requestedCorrectionDeg = Math.max(
-    -REACTIVE_CORRECTION_LIMIT_DEG,
-    Math.min(
-      REACTIVE_CORRECTION_LIMIT_DEG,
-      input.reactiveWheelDeg - input.plannedWheelDeg,
-    ),
-  );
-  const filteredCorrectionDeg =
-    previousState.filteredCorrectionDeg +
-    (requestedCorrectionDeg -
-      previousState.filteredCorrectionDeg) *
-      REACTIVE_CORRECTION_FILTER_WEIGHT;
-  const correctionDifferenceDeg =
-    filteredCorrectionDeg -
-    previousState.appliedCorrectionDeg;
-  const appliedCorrectionDeg =
-    Math.abs(correctionDifferenceDeg) <=
-    REACTIVE_CORRECTION_HYSTERESIS_DEG
-      ? previousState.appliedCorrectionDeg
-      : previousState.appliedCorrectionDeg +
-        Math.max(
-          -REACTIVE_CORRECTION_STEP_DEG,
-          Math.min(
-            REACTIVE_CORRECTION_STEP_DEG,
-            correctionDifferenceDeg,
-          ),
-        );
-
-  return {
-    targetWheelDeg:
-      input.plannedWheelDeg + appliedCorrectionDeg,
-    state: {
-      filteredCorrectionDeg,
-      appliedCorrectionDeg,
-    },
   };
 }

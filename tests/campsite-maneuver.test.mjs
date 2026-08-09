@@ -37,6 +37,7 @@ const {
   degreesToRadians,
   getRigBodyPolygons,
   getRigCollisions,
+  getTrailerRearCenterPoint,
   inchesToMetres,
   pointInPolygon,
   rigSelfIntersects,
@@ -251,6 +252,11 @@ test("the complete rig stays inside the declared drivable area", () => {
   if (!result.ok) return;
 
   for (const sample of result.maneuver.samples) {
+    assert.deepEqual(
+      sample.trailerRearCenter,
+      getTrailerRearCenterPoint(sample.state, DEFAULT_RIG_CONFIG),
+      "every plotted coaching sample must use the observable trailer rear center",
+    );
     const bodies = getRigBodyPolygons(sample.state, DEFAULT_RIG_CONFIG);
     const polygons = [
       bodies.truck,

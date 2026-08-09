@@ -68,27 +68,6 @@ test("hides side-dependent simulator content until saved settings load", async (
   );
 });
 
-test("uses the trailer rear as one continuous coach-path observable", async () => {
-  const app = await readFile(
-    new URL("../app/BackingCoachApp.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.doesNotMatch(
-    app,
-    /polyline\(\s*options\.ghost\.setupTruck/s,
-    "a truck-axle setup trace must not masquerade as the start of the trailer-rear coach path",
-  );
-  assert.doesNotMatch(app, />\s*Setup truck\s*</);
-  assert.match(
-    app,
-    /setup:\s*setupSamples\.map\(\(sample\)\s*=>\s*sample\.trailerRearCenter\)/s,
-  );
-  assert.match(
-    app,
-    /backing:\s*maneuverSamples\.map\(\s*\(sample\)\s*=>\s*sample\.trailerRearCenter/s,
-  );
-});
-
 test("removes the disposable starter preview", async () => {
   const [page, layout, packageJson] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
